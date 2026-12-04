@@ -18,6 +18,12 @@ export default function Layout({ children }) {
 
   return (
     <>
+      <div
+        role="status"
+        style={{ background: "var(--navy)", color: "#fff", padding: "8px 16px", textAlign: "center", fontSize: ".8rem", fontWeight: 600 }}
+      >
+        Demo: no real payment is taken, and bookings here are not valid tickets.
+      </div>
       <header className="top">
         <div className="in">
           <NavLink to="/discover" className="logo">

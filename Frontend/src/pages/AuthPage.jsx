@@ -1,6 +1,7 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { authApi } from "../api/endpoints";
+import { FIREBASE_SIGNUP_CONFIG } from "../config";
 import { useAuth } from "../context/AuthContext";
 import { Button, Field, Panel, Alert } from "../components";
 
@@ -11,7 +12,8 @@ export default function AuthPage() {
   const { login } = useAuth();
   const navigate = useNavigate();
   const [mode, setMode] = useState("login"); // login | register
-  const [loginMethod, setLoginMethod] = useState("password"); // password | otp
+  // OTP login stays off until real SMS delivery exists; see auth/service.go.
+  const loginMethod = "password";
 
   const [phone, setPhone] = useState("");
   const [name, setName] = useState("");
@@ -22,12 +24,31 @@ export default function AuthPage() {
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
 
+  const captcha = useRef(null);
+  const challenge = useRef(null);
+  const verifiedCode = useRef(null);
+  const firebaseSignup = mode === "register" && FIREBASE_SIGNUP_CONFIG;
   const purpose = mode === "register" ? "register" : "login";
+
+  const resetOtp = () => {
+    challenge.current = null;
+    verifiedCode.current = null;
+    setOtpSent(false);
+    setOtp("");
+    setDevOtp("");
+  };
 
   const sendOtp = async () => {
     setError("");
     setBusy(true);
     try {
+      resetOtp();
+      if (firebaseSignup) {
+        const { sendFirebaseSignupCode } = await import("../utils/firebasePhone");
+        challenge.current = await sendFirebaseSignupCode(firebaseSignup, phone, captcha.current);
+        setOtpSent(true);
+        return;
+      }
       const res = await authApi.sendOtp(phone, purpose);
       setOtpSent(true);
       if (res.devOtp) {
@@ -47,7 +68,17 @@ export default function AuthPage() {
     try {
       let auth;
       if (mode === "register") {
-        auth = await authApi.register(phone, name, password, otp);
+        let proof = { otp };
+        if (firebaseSignup) {
+          if (!challenge.current) throw new Error("Request a new verification code.");
+          if (verifiedCode.current?.code !== otp) {
+            const { confirmFirebaseSignupCode } = await import("../utils/firebasePhone");
+            const token = await confirmFirebaseSignupCode(challenge.current, otp);
+            verifiedCode.current = { code: otp, token };
+          }
+          proof = { firebaseIdToken: verifiedCode.current.token };
+        }
+        auth = await authApi.register(phone, name, password, proof);
       } else if (loginMethod === "password") {
         auth = await authApi.login(phone, { password });
       } else {
@@ -68,10 +99,10 @@ export default function AuthPage() {
     <div style={{ maxWidth: 440, margin: "24px auto" }}>
       <Panel title={mode === "register" ? "Create your family account" : "Welcome back"}>
         <div className="row" style={{ marginBottom: 14, background: "var(--cloud)", borderRadius: 12, padding: 4 }}>
-          <button className={`tab ${mode === "login" ? "on" : ""}`} style={{ flex: 1 }} onClick={() => setMode("login")}>
+          <button className={`tab ${mode === "login" ? "on" : ""}`} style={{ flex: 1 }} disabled={busy} onClick={() => setMode("login")}>
             Login
           </button>
-          <button className={`tab ${mode === "register" ? "on" : ""}`} style={{ flex: 1 }} onClick={() => setMode("register")}>
+          <button className={`tab ${mode === "register" ? "on" : ""}`} style={{ flex: 1 }} disabled={busy} onClick={() => setMode("register")}>
             Register
           </button>
         </div>
@@ -81,7 +112,12 @@ export default function AuthPage() {
         <Field
           label="Mobile number"
           value={phone}
-          onChange={setPhone}
+          onChange={(value) => {
+            resetOtp();
+            setError("");
+            setPhone(value);
+          }}
+          disabled={busy}
           inputMode="numeric"
           maxLength={10}
           hint="10-digit Indian mobile"
@@ -89,17 +125,6 @@ export default function AuthPage() {
 
         {mode === "register" && (
           <Field label="Your name" value={name} onChange={setName} />
-        )}
-
-        {mode === "login" && (
-          <div className="row" style={{ marginBottom: 12 }}>
-            <button className={`chip ${loginMethod === "password" ? "on" : ""}`} onClick={() => setLoginMethod("password")}>
-              Use password
-            </button>
-            <button className={`chip ${loginMethod === "otp" ? "on" : ""}`} onClick={() => setLoginMethod("otp")}>
-              Use OTP
-            </button>
-          </div>
         )}
 
         {(mode === "register" || loginMethod === "password") && (
@@ -112,15 +137,20 @@ export default function AuthPage() {
           />
         )}
 
+        {FIREBASE_SIGNUP_CONFIG && <div ref={captcha} />}
+
         {needsOtp && (
           <>
             {!otpSent ? (
-              <Button variant="o" block onClick={sendOtp} disabled={busy || phone.length !== 10}>
+              <Button variant="o" block onClick={sendOtp} disabled={busy || !/^[6-9]\d{9}$/.test(phone)}>
                 Send OTP
               </Button>
             ) : (
               <>
                 <Field label="Enter OTP" value={otp} onChange={setOtp} inputMode="numeric" maxLength={6} />
+                {firebaseSignup && (
+                  <Button variant="o" onClick={sendOtp} disabled={busy}>Resend code</Button>
+                )}
                 {devOtp && <div className="fmsg ok">Dev OTP: {devOtp}</div>}
               </>
             )}
@@ -132,7 +162,8 @@ export default function AuthPage() {
             variant="g"
             block
             onClick={submit}
-            disabled={busy || (needsOtp && !otpSent)}
+            disabled={busy || (needsOtp && !otpSent) || (firebaseSignup &&
+              (!/^\d{6}$/.test(otp) || !name.trim() || password.length < 8))}
           >
             {mode === "register" ? "Create account" : "Log in"}
           </Button>

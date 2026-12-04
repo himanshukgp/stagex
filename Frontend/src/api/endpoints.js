@@ -8,8 +8,8 @@ export const authApi = {
     request("/api/auth/otp/send", { method: "POST", body: { phone, purpose } }),
   verifyOtp: (phone, code, purpose) =>
     request("/api/auth/otp/verify", { method: "POST", body: { phone, code, purpose } }),
-  register: (phone, name, password, otp) =>
-    request("/api/auth/register", { method: "POST", body: { phone, name, password, otp } }),
+  register: (phone, name, password, proof) =>
+    request("/api/auth/register", { method: "POST", body: { phone, name, password, ...proof } }),
   login: (phone, { password, otp }) =>
     request("/api/auth/login", { method: "POST", body: { phone, password, otp } }),
 };

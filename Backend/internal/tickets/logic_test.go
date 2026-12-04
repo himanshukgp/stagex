@@ -661,3 +661,18 @@ func TestFormatReferenceAvoidsAmbiguousCharacters(t *testing.T) {
 		}
 	}
 }
+
+// -----------------------------------------------------------------------------
+// Per-account seat limit
+// -----------------------------------------------------------------------------
+
+func TestValidateAccountSeatLimit(t *testing.T) {
+	if err := ValidateAccountSeatLimit(0, MaxSeatsPerAccount); err != nil {
+		t.Fatalf("a full first booking should pass: %v", err)
+	}
+	if err := ValidateAccountSeatLimit(MaxSeatsPerAccount-1, 1); err != nil {
+		t.Fatalf("reaching the limit exactly should pass: %v", err)
+	}
+	apiErr(t, ValidateAccountSeatLimit(MaxSeatsPerAccount, 1), 409)
+	apiErr(t, ValidateAccountSeatLimit(MaxSeatsPerAccount-2, 3), 409)
+}

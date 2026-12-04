@@ -75,19 +75,24 @@ func (s offlineService) addOffline(ctx context.Context, adminID string, req offl
 	defer tx.Rollback(ctx) //nolint:errcheck
 
 	// Find or create the family account for this phone.
-	var familyID string
+	// Sign-up phones are unverified during the demo, so a self-registered account
+	// may not belong to this family. Never attach a walk-in participant to one.
+	var familyID, passwordHash string
 	if err := tx.QueryRow(ctx, `
 		INSERT INTO families (phone, display_name) VALUES ($1,$2)
 		ON CONFLICT (phone) DO UPDATE SET updated_at=now()
-		RETURNING id`, req.Phone, req.Name).Scan(&familyID); err != nil {
+		RETURNING id, password_hash`, req.Phone, req.Name).Scan(&familyID, &passwordHash); err != nil {
 		return nil, err
+	}
+	if passwordHash != "" {
+		return nil, httpx.ErrConflict("this mobile number already has an online account — ask the family to register online")
 	}
 
 	var personID string
 	if err := tx.QueryRow(ctx, `
 		INSERT INTO people (family_id, name, dob, gender, aadhaar_masked, relationship)
 		VALUES ($1,$2,$3,$4,NULLIF($5,''),'other')
-		RETURNING id`, familyID, req.Name, dob, gender, maskAadhaar(req.Aadhaar)).Scan(&personID); err != nil {
+		RETURNING id`, familyID, req.Name, dob, gender, "").Scan(&personID); err != nil { // Aadhaar is not collected during the public demo.
 		return nil, err
 	}
 

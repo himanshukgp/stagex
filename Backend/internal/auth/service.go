@@ -20,17 +20,23 @@ var phonePattern = regexp.MustCompile(`^[6-9]\d{9}$`) // 10-digit Indian mobile
 
 // Service implements the account business rules.
 type Service struct {
-	families FamilyRepository
-	otps     OTPRepository
-	tokens   *platauth.Manager
-	otpTTL   time.Duration
-	devMode  bool           // when true, OTPs are returned in the API response
-	now      func() time.Time
+	families            FamilyRepository
+	otps                OTPRepository
+	tokens              *platauth.Manager
+	otpTTL              time.Duration
+	devMode             bool // when true, OTPs are returned in the API response
+	now                 func() time.Time
+	verifyFirebasePhone func(context.Context, string, string) error
 }
 
 // NewService builds an auth Service. devMode should be false in production.
 func NewService(f FamilyRepository, o OTPRepository, tokens *platauth.Manager, otpTTL time.Duration, devMode bool) *Service {
 	return &Service{families: f, otps: o, tokens: tokens, otpTTL: otpTTL, devMode: devMode, now: time.Now}
+}
+
+// UseFirebaseSignup configures the phone proof verifier at startup.
+func (s *Service) UseFirebaseSignup(verify func(context.Context, string, string) error) {
+	s.verifyFirebasePhone = verify
 }
 
 // SendOTP validates the phone, generates a 6-digit OTP, stores only its hash,
@@ -42,6 +48,9 @@ func (s *Service) SendOTP(ctx context.Context, phone, purpose string) (sendOTPRe
 	if purpose == "" {
 		purpose = "login"
 	}
+	if purpose == "register" && s.verifyFirebasePhone != nil {
+		return sendOTPResponse{}, httpx.ErrBadRequest("request the signup code through Firebase")
+	}
 	code, err := generateOTP()
 	if err != nil {
 		return sendOTPResponse{}, httpx.ErrInternal("could not generate otp")
@@ -50,7 +59,9 @@ func (s *Service) SendOTP(ctx context.Context, phone, purpose string) (sendOTPRe
 		return sendOTPResponse{}, err
 	}
 	resp := sendOTPResponse{Sent: true}
-	if s.devMode {
+	// Only sign-up codes may be displayed. A displayed login code would let
+	// anyone who knows a phone number enter that family's account.
+	if s.devMode && purpose == "register" {
 		resp.DevOTP = code
 	}
 	return resp, nil
@@ -86,6 +97,10 @@ func (s *Service) VerifyOTP(ctx context.Context, phone, code, purpose string) er
 
 // Register creates a new family after OTP verification and returns a token.
 func (s *Service) Register(ctx context.Context, phone, name, password, otp string) (AuthResponse, error) {
+	return s.RegisterWithProof(ctx, phone, name, password, otp, "")
+}
+
+func (s *Service) RegisterWithProof(ctx context.Context, phone, name, password, otp, firebaseIDToken string) (AuthResponse, error) {
 	if !phonePattern.MatchString(phone) {
 		return AuthResponse{}, httpx.ErrBadRequest("enter a valid 10-digit mobile number")
 	}
@@ -102,7 +117,11 @@ func (s *Service) Register(ctx context.Context, phone, name, password, otp strin
 	if existing != nil {
 		return AuthResponse{}, httpx.ErrConflict("this number already has an account — login instead")
 	}
-	if err := s.verifyOTP(ctx, phone, otp, "register"); err != nil {
+	if s.verifyFirebasePhone != nil {
+		if err := s.verifyFirebasePhone(ctx, firebaseIDToken, "+91"+phone); err != nil {
+			return AuthResponse{}, httpx.ErrBadRequest("phone verification failed — request a new code")
+		}
+	} else if err := s.verifyOTP(ctx, phone, otp, "register"); err != nil {
 		return AuthResponse{}, err
 	}
 	hash, err := platauth.HashPassword(password)
@@ -131,6 +150,11 @@ func (s *Service) Login(ctx context.Context, phone, password, otp string) (AuthR
 			return AuthResponse{}, httpx.ErrUnauthorized("incorrect password")
 		}
 	case otp != "":
+		// OTP login needs real SMS delivery to prove the caller owns the phone.
+		if s.devMode {
+			return AuthResponse{}, httpx.NewError(403, "otp_login_disabled",
+				"login with OTP is not available — use your password")
+		}
 		if err := s.verifyOTP(ctx, phone, otp, "login"); err != nil {
 			return AuthResponse{}, err
 		}

@@ -318,10 +318,7 @@ export default function EventDetailPage() {
 
               <div className="row mt">
                 <Button variant="g" onClick={() => pay(true)} disabled={busy}>
-                  Pay ₹{registration.total} now
-                </Button>
-                <Button variant="o" onClick={() => pay(false)} disabled={busy}>
-                  Simulate failed attempt
+                  Complete demo payment · ₹{registration.total}
                 </Button>
               </div>
             </Panel>

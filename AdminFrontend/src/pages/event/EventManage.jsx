@@ -32,7 +32,7 @@ export default function EventManage({ event, onClose }) {
 // ---- Tab 1: ad-hoc participant with offline payment --------------------------
 function AddParticipant({ event }) {
   const [cats, setCats] = useState([]);
-  const empty = { name: "", dob: "", gender: "", aadhaar: "", phone: "", eventCategoryId: "" };
+  const empty = { name: "", dob: "", gender: "", phone: "", eventCategoryId: "" };
   const [form, setForm] = useState(empty);
   const [msg, setMsg] = useState("");
   const [error, setError] = useState("");
@@ -72,7 +72,6 @@ function AddParticipant({ event }) {
             <Field label="Date of birth" type="date" value={form.dob} onChange={set("dob")} />
             <Field as="select" label="Gender" value={form.gender} onChange={set("gender")}
               options={["female", "male", "other"].map((v) => ({ value: v, label: v }))} />
-            <Field label="Aadhaar (optional)" value={form.aadhaar} onChange={set("aadhaar")} inputMode="numeric" maxLength={12} />
             <Field label="Family mobile" value={form.phone} onChange={set("phone")} inputMode="numeric" maxLength={10} />
             <Field as="select" label="Age group" value={form.eventCategoryId} onChange={set("eventCategoryId")}
               options={cats.map((c) => ({ value: c.id, label: `${c.categoryName} · ${c.ageBandLabel} · ₹${c.fee}` }))} />

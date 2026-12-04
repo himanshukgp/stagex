@@ -65,9 +65,11 @@ func Error(w http.ResponseWriter, err error) {
 }
 
 // Decode reads and validates a JSON request body into dst. It rejects unknown
-// fields to catch client mistakes early.
+// fields to catch client mistakes early. Bodies are capped because several of
+// these endpoints are public and every participant request is small.
 func Decode(r *http.Request, dst any) error {
-	dec := json.NewDecoder(r.Body)
+	const maxJSONBody = 64 << 10 // 64 KB
+	dec := json.NewDecoder(http.MaxBytesReader(nil, r.Body, maxJSONBody))
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(dst); err != nil {
 		return ErrBadRequest("invalid JSON body: " + err.Error())

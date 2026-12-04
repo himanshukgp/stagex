@@ -29,6 +29,8 @@ type Config struct {
 	JWTTTL time.Duration
 	// OTPTTL is how long a generated OTP stays valid.
 	OTPTTL time.Duration
+	// FirebaseProjectID enables Firebase phone verification for signup.
+	FirebaseProjectID string
 	// SeatHoldTTL is how long a seat selection is held exclusively while the
 	// buyer completes payment. This is the "15 minutes" rule, configurable.
 	SeatHoldTTL time.Duration
@@ -45,17 +47,18 @@ type Config struct {
 // Load resolves configuration from the environment, applying defaults.
 func Load() Config {
 	return Config{
-		AppEnv:          getenv("APP_ENV", "development"),
-		HTTPPort:        getenv("HTTP_PORT", "8080"),
-		DatabaseURL:     getenv("DATABASE_URL", "postgres://stagex:stagex@localhost:5432/stagex?sslmode=disable"),
-		JWTSecret:       getenv("JWT_SECRET", "dev-insecure-change-me"),
-		AadhaarKey:      getenv("AADHAAR_KEY", "dev-insecure-aadhaar-key"),
-		JWTTTL:          getenvDuration("JWT_TTL", 30*24*time.Hour),
-		OTPTTL:          getenvDuration("OTP_TTL", 5*time.Minute),
-		SeatHoldTTL:     getenvDuration("SEAT_HOLD_TTL", 15*time.Minute),
-		PaymentGrace:    getenvDuration("PAYMENT_GRACE", 5*time.Minute),
-		CORSAllowOrigin: getenv("CORS_ALLOW_ORIGIN", "http://localhost:5173"),
-		LogLevel:        getenv("LOG_LEVEL", "info"),
+		AppEnv:            getenv("APP_ENV", "development"),
+		HTTPPort:          getenv("HTTP_PORT", "8080"),
+		DatabaseURL:       getenv("DATABASE_URL", "postgres://stagex:stagex@localhost:5432/stagex?sslmode=disable"),
+		JWTSecret:         getenv("JWT_SECRET", "dev-insecure-change-me"),
+		AadhaarKey:        getenv("AADHAAR_KEY", "dev-insecure-aadhaar-key"),
+		JWTTTL:            getenvDuration("JWT_TTL", 30*24*time.Hour),
+		OTPTTL:            getenvDuration("OTP_TTL", 5*time.Minute),
+		FirebaseProjectID: getenv("FIREBASE_PROJECT_ID", ""),
+		SeatHoldTTL:       getenvDuration("SEAT_HOLD_TTL", 15*time.Minute),
+		PaymentGrace:      getenvDuration("PAYMENT_GRACE", 5*time.Minute),
+		CORSAllowOrigin:   getenv("CORS_ALLOW_ORIGIN", "http://localhost:5173"),
+		LogLevel:          getenv("LOG_LEVEL", "info"),
 	}
 }
 

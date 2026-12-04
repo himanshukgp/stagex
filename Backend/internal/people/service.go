@@ -9,6 +9,11 @@ import (
 	"github.com/iig/stagex/backend/internal/platform/httpx"
 )
 
+// collectAadhaar is off for the public demo: anyone can sign up there and no
+// identity check exists yet, so the site must not store Aadhaar numbers. Any
+// value sent by a client is discarded. Turn this on only after a privacy review.
+const collectAadhaar = false
+
 // Service holds the people business rules: mandatory-field validation, Aadhaar
 // checksum + encryption, and family-scoping of every read/write.
 type Service struct {
@@ -51,12 +56,17 @@ func (s *Service) Create(ctx context.Context, familyID string, req createRequest
 	if gender != "male" && gender != "female" && gender != "other" {
 		return nil, httpx.ErrBadRequest("gender must be male, female or other")
 	}
-	if !crypto.ValidateAadhaar(req.Aadhaar) {
-		return nil, httpx.ErrBadRequest("invalid Aadhaar number")
-	}
-	enc, err := s.cipher.Encrypt([]byte(digitsOnly(req.Aadhaar)))
-	if err != nil {
-		return nil, httpx.ErrInternal("could not secure Aadhaar")
+	var enc []byte
+	masked := ""
+	if collectAadhaar {
+		if !crypto.ValidateAadhaar(req.Aadhaar) {
+			return nil, httpx.ErrBadRequest("invalid Aadhaar number")
+		}
+		enc, err = s.cipher.Encrypt([]byte(digitsOnly(req.Aadhaar)))
+		if err != nil {
+			return nil, httpx.ErrInternal("could not secure Aadhaar")
+		}
+		masked = crypto.Mask(req.Aadhaar)
 	}
 	relationship := strings.TrimSpace(req.Relationship)
 	if relationship == "" {
@@ -68,7 +78,7 @@ func (s *Service) Create(ctx context.Context, familyID string, req createRequest
 		DOB:           dob,
 		Gender:        gender,
 		AadhaarEnc:    enc,
-		AadhaarMasked: crypto.Mask(req.Aadhaar),
+		AadhaarMasked: masked,
 		Relationship:  relationship,
 		School:        strings.TrimSpace(req.School),
 		City:          strings.TrimSpace(req.City),

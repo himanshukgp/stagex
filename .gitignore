@@ -1,0 +1,3 @@
+.DS_Store
+deploy/.env.prod
+STAGEX-CREDENTIALS.local.md

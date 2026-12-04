@@ -13,3 +13,12 @@ export const API_BASE_URL =
 // Where the JWT is persisted in the browser.
 export const TOKEN_STORAGE_KEY = "stagex.token";
 export const FAMILY_STORAGE_KEY = "stagex.family";
+
+export const FIREBASE_SIGNUP_CONFIG = import.meta.env.VITE_FIREBASE_PROJECT_ID
+  ? {
+      projectId: import.meta.env.VITE_FIREBASE_PROJECT_ID,
+      apiKey: import.meta.env.VITE_FIREBASE_API_KEY,
+      authDomain: import.meta.env.VITE_FIREBASE_AUTH_DOMAIN,
+      appId: import.meta.env.VITE_FIREBASE_APP_ID,
+    }
+  : null;

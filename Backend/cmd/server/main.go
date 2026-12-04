@@ -30,6 +30,7 @@ import (
 	platauth "github.com/iig/stagex/backend/internal/platform/auth"
 	"github.com/iig/stagex/backend/internal/platform/crypto"
 	"github.com/iig/stagex/backend/internal/platform/database"
+	"github.com/iig/stagex/backend/internal/platform/firebase"
 	"github.com/iig/stagex/backend/internal/platform/logger"
 	"github.com/iig/stagex/backend/internal/platform/middleware"
 	"github.com/iig/stagex/backend/internal/registrations"
@@ -78,6 +79,9 @@ func main() {
 		auth.NewPgOTPRepository(pool),
 		tokens, cfg.OTPTTL, cfg.AppEnv != "production",
 	)
+	if cfg.FirebaseProjectID != "" {
+		authSvc.UseFirebaseSignup(firebase.NewVerifier(cfg.FirebaseProjectID).VerifyPhone)
+	}
 	auth.RegisterRoutes(mux, auth.NewController(authSvc))
 
 	// Catalog (admin master data, read-only)

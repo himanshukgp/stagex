@@ -52,7 +52,7 @@ func (c *Controller) Register(w http.ResponseWriter, r *http.Request) {
 		httpx.Error(w, err)
 		return
 	}
-	resp, err := c.svc.Register(r.Context(), req.Phone, req.Name, req.Password, req.OTP)
+	resp, err := c.svc.RegisterWithProof(r.Context(), req.Phone, req.Name, req.Password, req.OTP, req.FirebaseIDToken)
 	if err != nil {
 		httpx.Error(w, err)
 		return

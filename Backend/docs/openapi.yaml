@@ -75,19 +75,23 @@ paths:
   /api/auth/register:
     post:
       tags: [Auth]
-      summary: Register a new family account (phone + OTP + password)
+      summary: Register a new family account with verified phone ownership
       requestBody:
         required: true
         content:
           application/json:
             schema:
               type: object
-              required: [phone, name, password, otp]
+              required: [phone, name, password]
+              oneOf:
+                - required: [otp]
+                - required: [firebaseIdToken]
               properties:
                 phone: { type: string }
                 name: { type: string }
                 password: { type: string, minLength: 8 }
-                otp: { type: string }
+                otp: { type: string, description: Local OTP when Firebase signup is disabled }
+                firebaseIdToken: { type: string, description: Firebase phone sign-in token when Firebase signup is enabled }
       responses:
         "201":
           description: Account created; returns a token

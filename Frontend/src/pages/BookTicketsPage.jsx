@@ -486,8 +486,7 @@ export default function BookTicketsPage() {
               completed by then, the seats go back on sale for everyone else.
               <br /><br />
               Tickets can be cancelled from <b>My Bookings</b> up until the day the
-              event starts. Refunds are processed <b>offline by our team</b> — they
-              are not returned automatically to your payment method.
+              event starts. This is a demo, so no money is taken or refunded.
             </p>
           </Panel>
         </div>
@@ -502,14 +501,10 @@ export default function BookTicketsPage() {
             <span className="muted">Amount</span><b>{money(intent.amount)}</b>
           </div>
           <p className="muted" style={{ fontSize: ".75rem", marginTop: 10 }}>
-            This is a mock gateway for local use. Your seats stay held while the
-            payment is processing, even if the timer runs out.
+            This is a demo payment. No money is charged.
           </p>
           <Button block className="mt" onClick={() => settle(true)} disabled={busy}>
-            {busy ? "Processing…" : "Pay now"}
-          </Button>
-          <Button variant="o" block className="mt" onClick={() => settle(false)} disabled={busy}>
-            Simulate a failed payment
+            {busy ? "Processing…" : "Complete demo payment"}
           </Button>
         </Panel>
       )}

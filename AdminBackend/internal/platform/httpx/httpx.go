@@ -58,9 +58,11 @@ func Error(w http.ResponseWriter, err error) {
 	_ = json.NewEncoder(w).Encode(errorBody{Error: apiErr})
 }
 
-// Decode reads a JSON body, rejecting unknown fields.
+// Decode reads a JSON body, rejecting unknown fields. The cap leaves room for a
+// full hall seat-map save while stopping oversized requests exhausting memory.
 func Decode(r *http.Request, dst any) error {
-	dec := json.NewDecoder(r.Body)
+	const maxJSONBody = 4 << 20 // 4 MB
+	dec := json.NewDecoder(http.MaxBytesReader(nil, r.Body, maxJSONBody))
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(dst); err != nil {
 		return ErrBadRequest("invalid JSON body: " + err.Error())

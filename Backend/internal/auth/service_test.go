@@ -104,9 +104,58 @@ func TestRegisterAndLogin(t *testing.T) {
 		t.Fatal("expected wrong password to fail")
 	}
 
-	// OTP login works.
-	sent2, _ := svc.SendOTP(ctx, phone, "login")
-	if _, err := svc.Login(ctx, phone, "", sent2.DevOTP); err != nil {
+}
+
+// While OTPs are displayed on screen, knowing a phone number must never be
+// enough to enter that family's account.
+func TestDevModeNeverAllowsOTPLogin(t *testing.T) {
+	svc, _, otps := newTestService()
+	ctx := context.Background()
+	phone := "9876543210"
+
+	sent, err := svc.SendOTP(ctx, phone, "register")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.Register(ctx, phone, "Priya", "Str0ngPass!", sent.DevOTP); err != nil {
+		t.Fatalf("register failed: %v", err)
+	}
+
+	loginOTP, err := svc.SendOTP(ctx, phone, "login")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if loginOTP.DevOTP != "" {
+		t.Fatal("login otp must not be displayed")
+	}
+
+	// Even a correct code is refused while the on-screen OTP mode is active.
+	const code = "123456"
+	if err := otps.Create(ctx, phone, hashOTP(phone, code), "login", time.Now().Add(time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.Login(ctx, phone, "", code); err == nil {
+		t.Fatal("expected otp login to be refused in dev mode")
+	}
+}
+
+// Real SMS delivery can re-enable OTP login simply by leaving dev mode.
+func TestProductionModeAllowsOTPLogin(t *testing.T) {
+	fam := newFakeFamilyRepo()
+	otps := &fakeOTPRepo{}
+	tokens := platauth.NewManager("test-secret", time.Hour)
+	svc := NewService(fam, otps, tokens, 5*time.Minute, false)
+	ctx := context.Background()
+	phone := "9876543210"
+
+	if _, err := fam.Create(ctx, phone, "Priya", "unused-hash"); err != nil {
+		t.Fatal(err)
+	}
+	const code = "123456"
+	if err := otps.Create(ctx, phone, hashOTP(phone, code), "login", time.Now().Add(time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.Login(ctx, phone, "", code); err != nil {
 		t.Fatalf("otp login failed: %v", err)
 	}
 }
@@ -138,5 +187,37 @@ func TestRegisterValidation(t *testing.T) {
 	}
 	if _, err := svc.Register(ctx, "9876543210", "P", "short", "000000"); err == nil {
 		t.Fatal("expected short password rejection")
+	}
+}
+
+func TestFirebaseSignupRequiresVerifiedMatchingPhone(t *testing.T) {
+	svc, families, _ := newTestService()
+	ctx := context.Background()
+	const phone = "9876543210"
+	const password = "Str0ngPass!"
+	dev, err := svc.SendOTP(ctx, phone, "register")
+	if err != nil {
+		t.Fatal(err)
+	}
+	svc.UseFirebaseSignup(func(_ context.Context, token, wantPhone string) error {
+		if token != "verified" || wantPhone != "+91"+phone {
+			return context.Canceled
+		}
+		return nil
+	})
+	for _, proof := range []string{"", "wrong-phone"} {
+		if _, err := svc.RegisterWithProof(ctx, phone, "Priya", password, dev.DevOTP, proof); err == nil {
+			t.Fatalf("accepted invalid Firebase proof %q", proof)
+		}
+	}
+	if len(families.byPhone) != 0 {
+		t.Fatal("created family without valid Firebase proof")
+	}
+	resp, err := svc.RegisterWithProof(ctx, phone, "Priya", password, "", "verified")
+	if err != nil || resp.Token == "" || resp.Family.Phone != phone {
+		t.Fatalf("Firebase signup failed: %v", err)
+	}
+	if _, err := svc.Login(ctx, phone, password, ""); err != nil {
+		t.Fatalf("password login failed: %v", err)
 	}
 }

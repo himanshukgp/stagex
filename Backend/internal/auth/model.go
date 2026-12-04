@@ -48,10 +48,11 @@ type verifyOTPRequest struct {
 }
 
 type registerRequest struct {
-	Phone    string `json:"phone"`
-	Name     string `json:"name"`
-	Password string `json:"password"`
-	OTP      string `json:"otp"`
+	Phone           string `json:"phone"`
+	Name            string `json:"name"`
+	Password        string `json:"password"`
+	OTP             string `json:"otp"`
+	FirebaseIDToken string `json:"firebaseIdToken"`
 }
 
 type loginRequest struct {

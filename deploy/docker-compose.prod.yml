@@ -1,0 +1,140 @@
+# =============================================================================
+# IIG StageX — public demo stack for one small server
+#
+# Run from the repository root:
+#   docker compose -p stagex --env-file deploy/.env.prod \
+#     -f deploy/docker-compose.prod.yml up -d --build
+#
+# App ports bind to 127.0.0.1 only. Host Nginx (deploy/nginx-stagex.conf) is the
+# sole public entry point and provides HTTPS, routing and rate limits.
+#
+# Participant signup uses Firebase Phone Auth in production.
+# =============================================================================
+name: stagex
+
+x-logging: &logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "3"
+
+services:
+  db:
+    image: postgres:16-alpine
+    container_name: stagex-db
+    restart: unless-stopped
+    logging: *logging
+    mem_limit: 512m
+    environment:
+      POSTGRES_USER: stagex
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD}
+      POSTGRES_DB: stagex
+    volumes:
+      - stagex_pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U stagex -d stagex"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  api:
+    build:
+      context: ../Backend
+    container_name: stagex-api
+    restart: unless-stopped
+    logging: *logging
+    mem_limit: 256m
+    ports:
+      - "127.0.0.1:8080:8080"
+    environment:
+      APP_ENV: production
+      FIREBASE_PROJECT_ID: ${FIREBASE_PROJECT_ID:?set FIREBASE_PROJECT_ID}
+      HTTP_PORT: "8080"
+      DATABASE_URL: postgres://stagex:${POSTGRES_PASSWORD}@db:5432/stagex?sslmode=disable
+      JWT_SECRET: ${API_JWT_SECRET:?set API_JWT_SECRET}
+      AADHAAR_KEY: ${AADHAAR_KEY:?set AADHAAR_KEY}
+      CORS_ALLOW_ORIGIN: ${APP_ORIGIN:?set APP_ORIGIN}
+      LOG_LEVEL: info
+      SEAT_HOLD_TTL: 15m
+      PAYMENT_GRACE: 5m
+    depends_on:
+      db:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://localhost:8080/api/health || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 20
+
+  web:
+    build:
+      context: ../Frontend
+      args:
+        VITE_API_BASE_URL: ${APP_ORIGIN}
+        VITE_FIREBASE_PROJECT_ID: ${FIREBASE_PROJECT_ID:?set FIREBASE_PROJECT_ID}
+        VITE_FIREBASE_API_KEY: ${FIREBASE_API_KEY:?set FIREBASE_API_KEY}
+        VITE_FIREBASE_AUTH_DOMAIN: ${FIREBASE_AUTH_DOMAIN:?set FIREBASE_AUTH_DOMAIN}
+        VITE_FIREBASE_APP_ID: ${FIREBASE_APP_ID:?set FIREBASE_APP_ID}
+    container_name: stagex-web
+    restart: unless-stopped
+    logging: *logging
+    mem_limit: 64m
+    ports:
+      - "127.0.0.1:5173:80"
+    depends_on:
+      api:
+        condition: service_healthy
+
+  admin-api:
+    build:
+      context: ../AdminBackend
+    container_name: stagex-admin-api
+    restart: unless-stopped
+    logging: *logging
+    mem_limit: 256m
+    ports:
+      - "127.0.0.1:8081:8081"
+    environment:
+      APP_ENV: development
+      HTTP_PORT: "8081"
+      DATABASE_URL: postgres://stagex:${POSTGRES_PASSWORD}@db:5432/stagex?sslmode=disable
+      JWT_SECRET: ${ADMIN_JWT_SECRET:?set ADMIN_JWT_SECRET}
+      ADMIN_OPS_PASSWORD: ${ADMIN_OPS_PASSWORD:?set ADMIN_OPS_PASSWORD}
+      ADMIN_EVENT_PASSWORD: ${ADMIN_EVENT_PASSWORD:?set ADMIN_EVENT_PASSWORD}
+      CORS_ALLOW_ORIGIN: ${ADMIN_ORIGIN:?set ADMIN_ORIGIN}
+      LOG_LEVEL: info
+      MEDIA_ROOT: /data/media
+      MEDIA_PUBLIC_BASE_URL: ${APP_ORIGIN}
+    volumes:
+      - stagex_media:/data/media
+    depends_on:
+      db:
+        condition: service_healthy
+      api:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://localhost:8081/admin/health || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 20
+
+  admin-web:
+    build:
+      context: ../AdminFrontend
+      args:
+        VITE_ADMIN_API_BASE_URL: ${ADMIN_ORIGIN}
+    container_name: stagex-admin-web
+    restart: unless-stopped
+    logging: *logging
+    mem_limit: 64m
+    ports:
+      - "127.0.0.1:5174:80"
+    depends_on:
+      admin-api:
+        condition: service_healthy
+
+volumes:
+  stagex_pgdata:
+    name: stagex_pgdata
+  stagex_media:
+    name: stagex_media

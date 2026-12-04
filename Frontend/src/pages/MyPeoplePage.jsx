@@ -15,7 +15,7 @@ export default function MyPeoplePage() {
   const [showForm, setShowForm] = useState(false);
   const [editingId, setEditingId] = useState(null); // null → add mode
 
-  const empty = { name: "", dob: "", gender: "", aadhaar: "", relationship: "", school: "", city: "", guru: "" };
+  const empty = { name: "", dob: "", gender: "", relationship: "", school: "", city: "", guru: "" };
   const [form, setForm] = useState(empty);
   const [busy, setBusy] = useState(false);
 
@@ -52,7 +52,6 @@ export default function MyPeoplePage() {
       name: p.name,
       dob: (p.dob || "").slice(0, 10), // ISO timestamp → YYYY-MM-DD for the date input
       gender: p.gender,
-      aadhaar: "",
       relationship: p.relationship || "",
       school: p.school || "",
       city: p.city || "",
@@ -128,8 +127,8 @@ export default function MyPeoplePage() {
         <Panel title={editingId ? "Edit person" : "Add a person"}>
           <p className="muted mb" style={{ fontSize: ".8rem" }}>
             {editingId
-              ? "Update details below. Gender and Aadhaar are set at creation and can't be changed here."
-              : "Mandatory: name, date of birth, gender, Aadhaar. School / city / guru are optional."}
+              ? "Update details below. Gender is set at creation and can't be changed here."
+              : "Mandatory: name, date of birth, gender. School / city / guru are optional."}
           </p>
           <div className="grid2">
             <Field label="Full name" value={form.name} onChange={set("name")} />
@@ -146,9 +145,6 @@ export default function MyPeoplePage() {
                   { value: "other", label: "Other" },
                 ]}
               />
-            )}
-            {!editingId && (
-              <Field label="Aadhaar (12 digits)" value={form.aadhaar} onChange={set("aadhaar")} inputMode="numeric" maxLength={12} />
             )}
             <Field
               as="select"
@@ -189,7 +185,7 @@ export default function MyPeoplePage() {
                   {p.deleted && <Badge tone="err">Removed · retained until event completes</Badge>}
                 </div>
                 <div className="muted" style={{ fontSize: ".78rem" }}>
-                  Age {p.ageYears} · {p.relationship} · Aadhaar {p.aadhaarMasked}
+                  Age {p.ageYears} · {p.relationship}
                   {p.city ? ` · ${p.city}` : ""}
                 </div>
               </div>

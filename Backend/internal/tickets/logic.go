@@ -22,6 +22,11 @@ import (
 // parking the whole front row while they decide — holds block everyone else.
 const MaxSeatsPerBooking = 10
 
+// MaxSeatsPerAccount caps the seats one family can own for one event across all
+// bookings. Without it, repeated small bookings could empty a hall, especially
+// while the payment step is a demo and every payment succeeds.
+const MaxSeatsPerAccount = 10
+
 // MaxPaymentAttempts mirrors the registration payment rule: three tries, then
 // the buyer must start again with a fresh hold.
 const MaxPaymentAttempts = 3
@@ -190,6 +195,17 @@ func CanClaim(st SeatState, familyID string, now time.Time, grace time.Duration)
 	default:
 		return false
 	}
+}
+
+// ValidateAccountSeatLimit rejects a selection that would take this family past
+// its per-event seat allowance.
+func ValidateAccountSeatLimit(alreadyBooked, requested int) error {
+	if alreadyBooked+requested > MaxSeatsPerAccount {
+		return httpx.ErrConflict(fmt.Sprintf(
+			"each account can book up to %d seats per event — you already have %d",
+			MaxSeatsPerAccount, alreadyBooked))
+	}
+	return nil
 }
 
 // ValidateSeatSelection checks a requested selection before any database work.

@@ -6,6 +6,7 @@ package identity
 import (
 	"context"
 	"net/http"
+	"os"
 	"strings"
 
 	"github.com/jackc/pgx/v5"
@@ -69,11 +70,13 @@ func (s *Service) Login(ctx context.Context, email, password string) (authRespon
 }
 
 // Bootstrap ensures the mock admin accounts exist so the console is testable
-// immediately. Passwords are hashed here (bcrypt) rather than in SQL.
+// immediately. Passwords are hashed here (bcrypt) rather than in SQL. Deployed
+// environments set ADMIN_OPS_PASSWORD and ADMIN_EVENT_PASSWORD so the public
+// demo passwords are never created, even on a freshly restored database.
 func (s *Service) Bootstrap(ctx context.Context) error {
 	seed := []struct{ name, email, pass, role string }{
-		{"Rohit Sharma (Ops)", "ops@stagex.test", "Ops@12345", auth.RoleOps},
-		{"Priya Kapoor (Event)", "event@stagex.test", "Event@12345", auth.RoleEvent},
+		{"Rohit Sharma (Ops)", "ops@stagex.test", envOr("ADMIN_OPS_PASSWORD", "Ops@12345"), auth.RoleOps},
+		{"Priya Kapoor (Event)", "event@stagex.test", envOr("ADMIN_EVENT_PASSWORD", "Event@12345"), auth.RoleEvent},
 	}
 	for _, m := range seed {
 		hash, err := auth.HashPassword(m.pass)
@@ -88,6 +91,14 @@ func (s *Service) Bootstrap(ctx context.Context) error {
 		}
 	}
 	return nil
+}
+
+// envOr returns an environment value, or fallback when it is unset or empty.
+func envOr(key, fallback string) string {
+	if v := os.Getenv(key); v != "" {
+		return v
+	}
+	return fallback
 }
 
 // Controller adapts HTTP to the identity Service.

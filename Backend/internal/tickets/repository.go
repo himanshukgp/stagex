@@ -239,6 +239,13 @@ func (r *Repository) elements(ctx context.Context, eventID string) ([]Element, e
 //
 // On conflict it returns the conflicting seats (not an error) so the caller can
 // tell the buyer exactly what to re-pick.
+func lockFamilyEvent(ctx context.Context, tx pgx.Tx, eventID, familyID string) error {
+	_, err := tx.Exec(ctx,
+		`SELECT pg_advisory_xact_lock(hashtextextended($1::text || ':' || $2::text, 0))`,
+		eventID, familyID)
+	return err
+}
+
 func (r *Repository) HoldSeats(ctx context.Context, eventID, familyID string, seatIDs []string,
 	groupID string, expiresAt time.Time, now time.Time, grace time.Duration,
 ) (seats []SeatPrice, conflicts []SeatConflict, err error) {
@@ -264,6 +271,25 @@ func (r *Repository) HoldSeats(ctx context.Context, eventID, familyID string, se
 	if sellable != len(seatIDs) {
 		return nil, nil, httpx.ErrBadRequest(
 			"one or more of those seats are not on sale for this event")
+	}
+
+	// Serialize this family's holds for this event so parallel requests cannot
+	// both pass the per-account limit. The lock ends with the transaction and is
+	// taken before any seat row lock, preserving the seat lock ordering below.
+	if err = lockFamilyEvent(ctx, tx, eventID, familyID); err != nil {
+		return nil, nil, err
+	}
+	var alreadyBooked int
+	if err = tx.QueryRow(ctx, `
+		SELECT count(*)
+		FROM event_seat_status ess
+		JOIN bookings b ON b.id = ess.booking_id
+		WHERE ess.event_id = $1 AND ess.status = 'booked' AND b.family_id = $2`,
+		eventID, familyID).Scan(&alreadyBooked); err != nil {
+		return nil, nil, err
+	}
+	if err = ValidateAccountSeatLimit(alreadyBooked, len(seatIDs)); err != nil {
+		return nil, nil, err
 	}
 
 	// (1) Materialize a state row per requested seat.
@@ -793,6 +819,12 @@ func (r *Repository) ApplyConfirm(ctx context.Context, bookingID, familyID, prov
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil, httpx.ErrNotFound("booking not found")
 		}
+		return nil, err
+	}
+
+	// A confirmation must not interleave with a new hold by the same family, or
+	// both could pass the per-account seat limit.
+	if err = lockFamilyEvent(ctx, tx, eventID, familyID); err != nil {
 		return nil, err
 	}
 
