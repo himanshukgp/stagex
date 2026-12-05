@@ -533,3 +533,5 @@ Seed data (`003_seed.sql`) ships demo events **Nritya Mahotsav** and
 - Match the existing style: these files carry **substantial explanatory comments
   and package-level doc comments**. New code should too — it's the established
   convention here, not decoration.
+
+For the current payment integration and pending merchant acceptance test, see [the payment handoff](PAYMENT-HANDOFF.md).
