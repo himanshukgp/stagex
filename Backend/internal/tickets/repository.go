@@ -11,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/iig/stagex/backend/internal/platform/httpx"
+	"github.com/iig/stagex/backend/internal/platform/razorpay"
 )
 
 // Repository holds every SQL statement for booking. The transactional methods
@@ -717,7 +718,7 @@ func (r *Repository) GetBooking(ctx context.Context, id, familyID string) (*Book
 // The booking row is locked FOR UPDATE so two clicks on "Pay" cannot open two
 // authorisations for the same money.
 func (r *Repository) StartPayment(ctx context.Context, bookingID, familyID string,
-	now time.Time) (*PaymentIntent, error) {
+	now time.Time, grace time.Duration, gateway *razorpay.Client) (*PaymentIntent, error) {
 
 	tx, err := r.pool.Begin(ctx)
 	if err != nil {
@@ -744,54 +745,70 @@ func (r *Repository) StartPayment(ctx context.Context, bookingID, familyID strin
 		return nil, err
 	}
 
-	// An authorisation is already open — hand back the same one rather than
-	// charging twice.
-	if status == StatusPaymentProcessing {
-		var ref string
-		var amount float64
-		var attempt int
-		if err = tx.QueryRow(ctx, `
-			SELECT provider_ref, amount, attempt FROM booking_payments
-			WHERE booking_id=$1 AND status='processing'
-			ORDER BY created_at DESC LIMIT 1`, bookingID).Scan(&ref, &amount, &attempt); err == nil {
-			if err = tx.Commit(ctx); err != nil {
-				return nil, err
-			}
-			return &PaymentIntent{
-				BookingID: bookingID, ProviderRef: ref, Provider: "mock",
-				Amount: amount, Attempt: attempt, ExpiresAt: expires,
-			}, nil
+	amountPaise, err := razorpay.Paise(total)
+	if err != nil {
+		return nil, err
+	}
+	intent := PaymentIntent{BookingID: bookingID, Amount: total, AmountPaise: amountPaise, Attempt: attempts + 1, ExpiresAt: expires, Provider: "mock"}
+	if gateway != nil {
+		if total == 0 {
+			intent.Provider = "free"
+		} else {
+			intent.Provider = "razorpay"
+			intent.KeyID = gateway.KeyID()
 		}
-		if !errors.Is(err, pgx.ErrNoRows) {
+	}
+	if status == StatusPaymentProcessing {
+		if !now.Before(expires.Add(grace)) {
+			return nil, httpx.ErrConflict("the payment window expired")
+		}
+		var storedProvider string
+		var storedAmount float64
+		err = tx.QueryRow(ctx, `SELECT provider,provider_ref,amount,attempt FROM booking_payments
+   WHERE booking_id=$1 AND status='processing' ORDER BY created_at DESC LIMIT 1`, bookingID).Scan(&storedProvider, &intent.ProviderRef, &storedAmount, &intent.Attempt)
+		if err != nil {
 			return nil, err
 		}
+		if storedProvider != intent.Provider || storedAmount != total {
+			return nil, httpx.ErrConflict("existing order differs from this checkout")
+		}
+		return &intent, tx.Commit(ctx)
 	}
-
-	if ok, why := CanStartPayment(PayabilityInput{
-		Status: status, HoldExpiresAt: expires, Attempts: attempts,
-	}, now); !ok {
+	if ok, why := CanStartPayment(PayabilityInput{Status: status, HoldExpiresAt: expires, Attempts: attempts}, now); !ok {
 		return nil, httpx.ErrConflict(why)
 	}
+	switch intent.Provider {
+	case "razorpay":
+		intent.ProviderRef, err = gateway.CreateOrder(ctx, amountPaise, fmt.Sprintf("%s-%d", bookingID, intent.Attempt))
+		if err != nil {
+			return nil, httpx.NewError(502, "order_unavailable", "could not create payment order")
+		}
+	case "free":
+		intent.ProviderRef = "free_" + bookingID
+	default:
+		intent.ProviderRef = fmt.Sprintf("pay_%s_%d", bookingID[:8], now.UnixNano())
+	}
+	if _, err = tx.Exec(ctx, `INSERT INTO booking_payments (booking_id,provider,provider_ref,amount,attempt,status)
+  VALUES ($1,$2,$3,$4,$5,'processing')`, bookingID, intent.Provider, intent.ProviderRef, total, intent.Attempt); err != nil {
+		return nil, err
+	}
+	if _, err = tx.Exec(ctx, `UPDATE bookings SET status='payment_processing',updated_at=now() WHERE id=$1`, bookingID); err != nil {
+		return nil, err
+	}
+	return &intent, tx.Commit(ctx)
+}
 
-	ref := fmt.Sprintf("pay_%s_%d", bookingID[:8], now.UnixNano())
-	if _, err = tx.Exec(ctx, `
-		INSERT INTO booking_payments (booking_id, provider, provider_ref, amount, attempt, status)
-		VALUES ($1,'mock',$2,$3,$4,'processing')`,
-		bookingID, ref, total, attempts+1); err != nil {
-		return nil, err
-	}
-	if _, err = tx.Exec(ctx, `
-		UPDATE bookings SET status='payment_processing', updated_at=now() WHERE id=$1`,
-		bookingID); err != nil {
-		return nil, err
-	}
-	if err = tx.Commit(ctx); err != nil {
-		return nil, err
-	}
-	return &PaymentIntent{
-		BookingID: bookingID, ProviderRef: ref, Provider: "mock",
-		Amount: total, Attempt: attempts + 1, ExpiresAt: expires,
-	}, nil
+type bookingPayment struct {
+	bookingID, familyID, provider, orderID string
+	settledID                              string
+	amount                                 float64
+}
+
+func (r *Repository) paymentByRef(ctx context.Context, ref string) (bookingPayment, error) {
+	p := bookingPayment{orderID: ref}
+	err := r.pool.QueryRow(ctx, `SELECT b.id,b.family_id,p.provider,p.amount,COALESCE(p.payment_id,'') FROM booking_payments p
+  JOIN bookings b ON b.id=p.booking_id WHERE p.provider_ref=$1`, ref).Scan(&p.bookingID, &p.familyID, &p.provider, &p.amount, &p.settledID)
+	return p, err
 }
 
 // ApplyConfirm settles a payment attempt.
@@ -800,9 +817,10 @@ func (r *Repository) StartPayment(ctx context.Context, bookingID, familyID strin
 // only applies it. The critical step is the seat re-check under lock: if the
 // money arrived but the seats are gone, the booking is cancelled with a refund
 // owed rather than sold twice.
-func (r *Repository) ApplyConfirm(ctx context.Context, bookingID, familyID, providerRef string,
+func (r *Repository) applyConfirm(ctx context.Context, p bookingPayment, paymentID string,
 	success bool, now time.Time, grace time.Duration) (*ConfirmResult, error) {
 
+	bookingID, familyID, providerRef := p.bookingID, p.familyID, p.orderID
 	tx, err := r.pool.Begin(ctx)
 	if err != nil {
 		return nil, err
@@ -822,6 +840,41 @@ func (r *Repository) ApplyConfirm(ctx context.Context, bookingID, familyID, prov
 		return nil, err
 	}
 
+	var storedPaymentID, paymentStatus string
+	if err = tx.QueryRow(ctx, `SELECT COALESCE(payment_id,''),status FROM booking_payments WHERE booking_id=$1 AND provider_ref=$2 FOR UPDATE`, bookingID, providerRef).Scan(&storedPaymentID, &paymentStatus); err != nil {
+		return nil, err
+	}
+	if p.amount != total {
+		return nil, httpx.ErrConflict("payment total changed")
+	}
+	if paymentStatus == "succeeded" {
+		if storedPaymentID != paymentID {
+			return nil, httpx.ErrConflict("another payment settled this order")
+		}
+		if err = tx.Commit(ctx); err != nil {
+			return nil, err
+		}
+		b, err := r.GetBooking(ctx, bookingID, familyID)
+		if err != nil {
+			return nil, err
+		}
+		outcome := "already_confirmed"
+		if b.Status == StatusCancelled {
+			outcome = "cancelled_refund_due"
+		}
+		return &ConfirmResult{Outcome: outcome, Booking: b}, nil
+	}
+	if paymentStatus != "processing" && !(status == StatusExpired && p.provider == "razorpay" && success) {
+		return nil, httpx.ErrConflict("payment attempt is closed")
+	}
+	if status == StatusCancelled || status == StatusConfirmed {
+		return nil, httpx.ErrConflict("booking is closed")
+	}
+	if paymentID != "" {
+		if _, err = tx.Exec(ctx, `UPDATE booking_payments SET payment_id=$2 WHERE provider_ref=$1`, providerRef, paymentID); err != nil {
+			return nil, err
+		}
+	}
 	// A confirmation must not interleave with a new hold by the same family, or
 	// both could pass the per-account seat limit.
 	if err = lockFamilyEvent(ctx, tx, eventID, familyID); err != nil {
@@ -842,10 +895,8 @@ func (r *Repository) ApplyConfirm(ctx context.Context, bookingID, familyID, prov
 		return nil, err
 	}
 	if err = tx.QueryRow(ctx, `
-		SELECT count(*)
-		FROM event_seat_status ess
-		WHERE ess.event_id=$1 AND ess.hold_group_id=$2 AND ess.held_by=$3
-		  AND ess.status='held'`, eventID, groupID, familyID).Scan(&seatsHeld); err != nil {
+		SELECT count(*) FROM (SELECT ess.seat_id FROM event_seat_status ess JOIN booking_items bi ON bi.seat_id=ess.seat_id
+   WHERE bi.booking_id=$4 AND ess.event_id=$1 AND ess.hold_group_id=$2 AND ess.held_by=$3 AND ess.status='held' ORDER BY ess.seat_id FOR UPDATE OF ess) owned`, eventID, groupID, familyID, bookingID).Scan(&seatsHeld); err != nil {
 		return nil, err
 	}
 

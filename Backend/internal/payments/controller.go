@@ -33,7 +33,7 @@ func (c *Controller) CreateOrder(w http.ResponseWriter, r *http.Request) {
 	httpx.JSON(w, http.StatusCreated, order)
 }
 
-// Confirm handles POST /api/payments/confirm (stands in for the Razorpay webhook).
+// Confirm handles simulated payments in development mode.
 func (c *Controller) Confirm(w http.ResponseWriter, r *http.Request) {
 	id, _ := platauth.FromContext(r.Context())
 	var req confirmRequest
@@ -42,6 +42,22 @@ func (c *Controller) Confirm(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	res, err := c.svc.Confirm(r.Context(), id.AccountID, req.RegistrationID, req.Success)
+	if err != nil {
+		httpx.Error(w, err)
+		return
+	}
+	httpx.JSON(w, http.StatusOK, res)
+}
+
+// Verify handles the authenticated checkout callback.
+func (c *Controller) Verify(w http.ResponseWriter, r *http.Request) {
+	id, _ := platauth.FromContext(r.Context())
+	var req verifyRequest
+	if err := httpx.Decode(r, &req); err != nil {
+		httpx.Error(w, err)
+		return
+	}
+	res, err := c.svc.Verify(r.Context(), id.AccountID, req.RegistrationID, req.Proof)
 	if err != nil {
 		httpx.Error(w, err)
 		return

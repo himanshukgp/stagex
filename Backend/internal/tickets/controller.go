@@ -124,7 +124,7 @@ func (c *Controller) Confirm(w http.ResponseWriter, r *http.Request) {
 		httpx.Error(w, err)
 		return
 	}
-	out, err := c.svc.Confirm(r.Context(), r.PathValue("id"), fam, req.ProviderRef, req.Success)
+	out, err := c.svc.Confirm(r.Context(), r.PathValue("id"), fam, req)
 	respond(w, http.StatusOK, out, err)
 }
 

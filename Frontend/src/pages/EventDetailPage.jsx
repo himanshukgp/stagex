@@ -4,6 +4,9 @@ import { eventsApi, peopleApi, registrationsApi, couponsApi, paymentsApi } from 
 import { useAuth } from "../context/AuthContext";
 import { Button, Panel, Field, Stepper, Badge, Spinner, Alert, Empty, initials } from "../components";
 
+import PaymentActions from "../components/PaymentActions";
+import { createCheckout } from "../utils/checkout";
+
 const STEPS = ["Participants", "Payment", "Confirmed"];
 
 // EventDetailPage hosts the full 3-step registration flow (ClientDesignWeb §5):
@@ -27,7 +30,12 @@ export default function EventDetailPage() {
 
   // Steps 1–2 state.
   const [registration, setRegistration] = useState(null);
-  const [attempt, setAttempt] = useState(0);
+  const [order, setOrder] = useState(null);
+  const [locked, setLocked] = useState(false);
+  const checkout = useMemo(
+    () => order && createCheckout(order, `Registration for ${event.name}`),
+    [order, event]
+  );
   const [busy, setBusy] = useState(false);
 
   useEffect(() => {
@@ -100,6 +108,7 @@ export default function EventDetailPage() {
       });
       setRegistration(reg);
       setStep(1);
+      setOrder(await paymentsApi.createOrder(reg.id));
     } catch (e) {
       setError(e.message);
     } finally {
@@ -107,21 +116,36 @@ export default function EventDetailPage() {
     }
   };
 
-  // pay(success) creates an order then confirms it. Passing success=false walks
-  // the 3-attempt retry counter (ClientDesignWeb §5.2).
-  const pay = async (success) => {
+  const prepareOrder = async () => {
     setError("");
     setBusy(true);
     try {
-      const order = await paymentsApi.createOrder(registration.id);
-      setAttempt(order.attempt);
-      const res = await paymentsApi.confirm(registration.id, success);
+      setOrder(await paymentsApi.createOrder(registration.id));
+    } catch (e) {
+      setError(e.message);
+      if (e.code === "payment_locked") setLocked(true);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const pay = async (mockSuccess) => {
+    setError("");
+    setBusy(true);
+    try {
+      const res = await checkout.pay(proof => order.provider === "mock"
+        ? paymentsApi.confirm(registration.id, proof.success)
+        : paymentsApi.verify(registration.id, order.orderRef, proof), mockSuccess);
       if (res.status === "paid") {
         setStep(2);
       } else if (res.status === "locked") {
-        setError("Payment locked after 3 attempts — try a different method or contact support.");
-      } else {
+        setLocked(true);
+        setError("Payment locked after three attempts. Contact support for help.");
+      } else if (res.status === "failed") {
         setError(`Payment failed (attempt ${res.attempt}). ${res.attemptsLeft} attempt(s) left.`);
+        setOrder(null);
+      } else {
+        setError("Payment confirmation is pending.");
       }
     } catch (e) {
       setError(e.message);
@@ -314,13 +338,10 @@ export default function EventDetailPage() {
                 <b>Total</b><b>₹{registration.total}</b>
               </div>
 
-              {attempt > 0 && <p className="muted mt">Attempt {attempt} of 3</p>}
-
-              <div className="row mt">
-                <Button variant="g" onClick={() => pay(true)} disabled={busy}>
-                  Complete demo payment · ₹{registration.total}
-                </Button>
-              </div>
+              {order && <p className="muted mt">Attempt {order.attempt} of 3</p>}
+              {!locked && <PaymentActions order={order} busy={busy}
+                awaitingVerification={checkout?.awaitingVerification}
+                onPrepare={prepareOrder} onPay={pay} />}
             </Panel>
           )}
 

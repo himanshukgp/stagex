@@ -33,6 +33,7 @@ import (
 	"github.com/iig/stagex/backend/internal/platform/firebase"
 	"github.com/iig/stagex/backend/internal/platform/logger"
 	"github.com/iig/stagex/backend/internal/platform/middleware"
+	"github.com/iig/stagex/backend/internal/platform/razorpay"
 	"github.com/iig/stagex/backend/internal/registrations"
 	"github.com/iig/stagex/backend/internal/tickets"
 )
@@ -102,7 +103,7 @@ func main() {
 	regSvc := registrations.NewService(registrations.NewPgRepository(pool), couponSvc)
 	registrations.RegisterRoutes(mux, registrations.NewController(regSvc), protect)
 
-	// Payments (protected) — mock provider locally
+	// The default demo uses local payments; both checkout types share one configured gateway.
 	paySvc := payments.NewService(payments.NewPgRepository(pool), payments.MockProvider{})
 	payments.RegisterRoutes(mux, payments.NewController(paySvc), protect)
 
@@ -114,6 +115,12 @@ func main() {
 		couponAdapter{couponSvc},
 		cfg.SeatHoldTTL, cfg.PaymentGrace,
 	)
+	if cfg.PaymentProvider == "razorpay" {
+		gateway := razorpay.NewClient(cfg.RazorpayKeyID, cfg.RazorpayKeySecret, nil)
+		paySvc.UseRazorpay(gateway)
+		ticketSvc.UseRazorpay(gateway)
+		mux.Handle("POST /api/payments/webhook", razorpay.Webhook(cfg.RazorpayWebhookSecret, paySvc.SettleWebhook, ticketSvc.SettleWebhook))
+	}
 	tickets.RegisterRoutes(mux, tickets.NewController(ticketSvc), protect)
 	// Housekeeping for lapsed holds. Availability is judged by time on every
 	// read, so this only tidies rows — it is never what makes the rule true.

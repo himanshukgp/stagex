@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate, useParams } from "react-router-dom";
 import { Button, Panel, Stepper } from "../components";
+import PaymentActions from "../components/PaymentActions";
+import { createCheckout } from "../utils/checkout";
 import { ticketsApi } from "../api/endpoints";
 
 // =============================================================================
@@ -8,7 +10,7 @@ import { ticketsApi } from "../api/endpoints";
 //
 //   1. Seats     pick from the hall plan; the server holds them exclusively
 //   2. Review    coupon + totals, with the hold's countdown running
-//   3. Pay       mock gateway, then confirm
+//   3. Pay       open checkout, then verify
 //
 // THE HOLD IS THE WHOLE DESIGN. Selecting seats calls the API, which grants an
 // exclusive claim with a server-set deadline. Two things follow, and both are
@@ -31,7 +33,7 @@ const HALF = SEAT / 2;
 // How often the plan is re-read while picking, so rival holds appear.
 const REFRESH_MS = 10000;
 
-const money = (n) => "₹" + Number(n || 0).toLocaleString("en-IN", { maximumFractionDigits: 0 });
+const money = (n) => "₹" + Number(n || 0).toLocaleString("en-IN", { maximumFractionDigits: 2 });
 
 // mmss renders the remaining hold time.
 const mmss = (ms) => {
@@ -68,6 +70,7 @@ export default function BookTicketsPage() {
   const [quote, setQuote] = useState(null);
   const [booking, setBooking] = useState(null);
   const [intent, setIntent] = useState(null);
+  const checkout = useMemo(() => intent && createCheckout(intent, "StageX seat booking"), [intent]);
   const [remaining, setRemaining] = useState(0);
 
   // Seats the buyer just lost to someone else, highlighted on the plan.
@@ -110,7 +113,7 @@ export default function BookTicketsPage() {
   // Purely a display of the server's deadline. When it hits zero we do not
   // assume anything — we reload, and the server tells us what is still ours.
   useEffect(() => {
-    if (!hold?.expiresAt) return;
+    if (!hold?.expiresAt || step >= 2) return;
     const tick = () => {
       const left = new Date(hold.expiresAt).getTime() - Date.now();
       setRemaining(left);
@@ -128,7 +131,7 @@ export default function BookTicketsPage() {
     tick();
     const t = setInterval(tick, 1000);
     return () => clearInterval(t);
-  }, [hold, load]);
+  }, [hold, load, step]);
 
   const seatById = useMemo(
     () => new Map((map?.seats || []).map((s) => [s.seatId, s])), [map]);
@@ -232,8 +235,8 @@ export default function BookTicketsPage() {
     try {
       const b = await ticketsApi.createBooking(hold.holdGroupId, coupon);
       setBooking(b);
-      setIntent(await ticketsApi.pay(b.id));
       setStep(2);
+      setIntent(await ticketsApi.pay(b.id));
     } catch (e) {
       setError(e.message);
       // The hold lapsed underneath us — back to the picker.
@@ -243,13 +246,11 @@ export default function BookTicketsPage() {
     }
   };
 
-  // settle drives the mock gateway. `success=false` exercises the retry path,
-  // which is the same code a real declined card would take.
   const settle = async (success) => {
     setBusy(true);
     setError("");
     try {
-      const res = await ticketsApi.confirm(booking.id, intent.providerRef, success);
+      const res = await checkout.pay(proof => ticketsApi.confirm(booking.id, intent.providerRef, proof), success);
       setBooking(res.booking || booking);
 
       switch (res.outcome) {
@@ -307,7 +308,7 @@ export default function BookTicketsPage() {
             {map.availableCount + map.heldCount + map.bookedCount} seats available
           </p>
         </div>
-        {hold && (
+        {hold && step < 2 && (
           <span className={`bkclock ${urgent ? "urgent" : ""}`}>
             ⏳ {mmss(remaining)} to complete payment
           </span>
@@ -492,20 +493,21 @@ export default function BookTicketsPage() {
         </div>
       )}
 
-      {step === 2 && intent && booking && (
+      {step === 2 && booking && (
         <Panel title="Payment">
           <p className="muted" style={{ fontSize: ".85rem" }}>
-            Booking <b>{booking.reference}</b> · attempt {intent.attempt} of 3
+            Booking <b>{booking.reference}</b> {intent && `· attempt ${intent.attempt} of 3`}
           </p>
           <div className="bktot">
-            <span className="muted">Amount</span><b>{money(intent.amount)}</b>
+            <span className="muted">Amount</span><b>{money(intent?.amount ?? booking.total)}</b>
           </div>
-          <p className="muted" style={{ fontSize: ".75rem", marginTop: 10 }}>
-            This is a demo payment. No money is charged.
-          </p>
-          <Button block className="mt" onClick={() => settle(true)} disabled={busy}>
-            {busy ? "Processing…" : "Complete demo payment"}
-          </Button>
+          <PaymentActions order={intent} busy={busy} awaitingVerification={checkout?.awaitingVerification}
+            onPrepare={async () => {
+              setBusy(true);
+              try { setIntent(await ticketsApi.pay(booking.id)); setError(""); }
+              catch (e) { setError(e.message); } finally { setBusy(false); }
+            }}
+            onPay={settle} />
         </Panel>
       )}
 

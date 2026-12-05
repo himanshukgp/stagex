@@ -2,31 +2,52 @@ package payments
 
 import (
 	"context"
+	"errors"
 	"testing"
 	"time"
 )
 
 // fakeRepo is an in-memory payments store for tests.
 type fakeRepo struct {
+	payment  *paymentRecord
 	reg      *regInfo
 	attempts int
 	status   string
 }
 
-func (f *fakeRepo) GetRegistration(_ context.Context, _, _ string) (*regInfo, error) {
-	return f.reg, nil
+func (f *fakeRepo) WithRegistration(_ context.Context, regID, familyID string, fn func(*regInfo, ledger) error) error {
+	if f.reg == nil || regID != "reg" || familyID != "fam" {
+		return errors.New("unknown registration")
+	}
+	return fn(f.reg, f)
 }
-func (f *fakeRepo) AttemptCount(_ context.Context, _ string) (int, error) { return f.attempts, nil }
-func (f *fakeRepo) CreatePayment(_ context.Context, _, _ string, _ float64, attempt int, _ string) error {
-	f.attempts = attempt
+func (f *fakeRepo) OwnerByGatewayOrder(_ context.Context, ref string) (string, string, error) {
+	if f.payment != nil && f.payment.Provider == "razorpay" && f.payment.OrderRef == ref {
+		return "reg", "fam", nil
+	}
+	return "", "", nil
+}
+func (f *fakeRepo) AttemptCount(context.Context) (int, error) { return f.attempts, nil }
+func (f *fakeRepo) CheckoutOrder(_ context.Context, ref string) (*paymentRecord, error) {
+	if p := f.payment; p != nil && p.Provider != "mock" && (p.OrderRef == ref || (ref == "" && p.Status == "created")) {
+		return p, nil
+	}
+	return nil, nil
+}
+func (f *fakeRepo) Create(_ context.Context, p paymentRecord) error {
+	f.payment = &p
+	f.attempts++
 	return nil
 }
-func (f *fakeRepo) MarkPaymentStatus(_ context.Context, _, _, _ string) error { return nil }
-func (f *fakeRepo) SetRegistrationStatus(_ context.Context, _, status string, _ *time.Time) error {
+func (f *fakeRepo) MarkPaid(_ context.Context, _ paymentRecord, paymentID string) error {
+	f.payment.Status = "success"
+	f.payment.PaymentID = paymentID
+	return nil
+}
+func (f *fakeRepo) MarkMockPaymentsPaid(context.Context) error { return nil }
+func (f *fakeRepo) SetRegistrationStatus(_ context.Context, status string, _ *time.Time) error {
 	f.status = status
-	if f.reg != nil {
-		f.reg.Status = status
-	}
+	f.reg.Status = status
 	return nil
 }
 

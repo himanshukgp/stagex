@@ -9,11 +9,16 @@ import (
 	"fmt"
 	"os"
 	"strconv"
+	"strings"
 	"time"
 )
 
 // Config is the fully-resolved application configuration.
 type Config struct {
+	PaymentProvider       string
+	RazorpayKeyID         string
+	RazorpayKeySecret     string
+	RazorpayWebhookSecret string
 	// AppEnv is one of: development, staging, production.
 	AppEnv string
 	// HTTPPort is the port the API server listens on.
@@ -47,23 +52,36 @@ type Config struct {
 // Load resolves configuration from the environment, applying defaults.
 func Load() Config {
 	return Config{
-		AppEnv:            getenv("APP_ENV", "development"),
-		HTTPPort:          getenv("HTTP_PORT", "8080"),
-		DatabaseURL:       getenv("DATABASE_URL", "postgres://stagex:stagex@localhost:5432/stagex?sslmode=disable"),
-		JWTSecret:         getenv("JWT_SECRET", "dev-insecure-change-me"),
-		AadhaarKey:        getenv("AADHAAR_KEY", "dev-insecure-aadhaar-key"),
-		JWTTTL:            getenvDuration("JWT_TTL", 30*24*time.Hour),
-		OTPTTL:            getenvDuration("OTP_TTL", 5*time.Minute),
-		FirebaseProjectID: getenv("FIREBASE_PROJECT_ID", ""),
-		SeatHoldTTL:       getenvDuration("SEAT_HOLD_TTL", 15*time.Minute),
-		PaymentGrace:      getenvDuration("PAYMENT_GRACE", 5*time.Minute),
-		CORSAllowOrigin:   getenv("CORS_ALLOW_ORIGIN", "http://localhost:5173"),
-		LogLevel:          getenv("LOG_LEVEL", "info"),
+		PaymentProvider:       getenv("PAYMENT_PROVIDER", "mock"),
+		RazorpayKeyID:         os.Getenv("RAZORPAY_KEY_ID"),
+		RazorpayKeySecret:     os.Getenv("RAZORPAY_KEY_SECRET"),
+		RazorpayWebhookSecret: os.Getenv("RAZORPAY_WEBHOOK_SECRET"),
+		AppEnv:                getenv("APP_ENV", "development"),
+		HTTPPort:              getenv("HTTP_PORT", "8080"),
+		DatabaseURL:           getenv("DATABASE_URL", "postgres://stagex:stagex@localhost:5432/stagex?sslmode=disable"),
+		JWTSecret:             getenv("JWT_SECRET", "dev-insecure-change-me"),
+		AadhaarKey:            getenv("AADHAAR_KEY", "dev-insecure-aadhaar-key"),
+		JWTTTL:                getenvDuration("JWT_TTL", 30*24*time.Hour),
+		OTPTTL:                getenvDuration("OTP_TTL", 5*time.Minute),
+		FirebaseProjectID:     getenv("FIREBASE_PROJECT_ID", ""),
+		SeatHoldTTL:           getenvDuration("SEAT_HOLD_TTL", 15*time.Minute),
+		PaymentGrace:          getenvDuration("PAYMENT_GRACE", 5*time.Minute),
+		CORSAllowOrigin:       getenv("CORS_ALLOW_ORIGIN", "http://localhost:5173"),
+		LogLevel:              getenv("LOG_LEVEL", "info"),
 	}
 }
 
 // Validate returns an error if the configuration is unsafe for the target env.
 func (c Config) Validate() error {
+	switch c.PaymentProvider {
+	case "mock":
+	case "razorpay":
+		if !strings.HasPrefix(c.RazorpayKeyID, "rzp_test_") || len(c.RazorpayKeyID) <= len("rzp_test_") || c.RazorpayKeySecret == "" || c.RazorpayWebhookSecret == "" {
+			return fmt.Errorf("Razorpay test checkout requires a test key ID, key secret and webhook secret")
+		}
+	default:
+		return fmt.Errorf("unknown PAYMENT_PROVIDER")
+	}
 	if c.AppEnv == "production" && c.JWTSecret == "dev-insecure-change-me" {
 		return fmt.Errorf("JWT_SECRET must be set in production")
 	}

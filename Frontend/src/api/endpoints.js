@@ -44,6 +44,10 @@ export const registrationsApi = {
 export const paymentsApi = {
   createOrder: (registrationId) =>
     request("/api/payments/order", { method: "POST", body: { registrationId } }),
+  verify: (registrationId, orderRef, proof) =>
+    request("/api/payments/verify", {
+      method: "POST", body: { registrationId, razorpayOrderId: orderRef, ...proof },
+    }),
   confirm: (registrationId, success) =>
     request("/api/payments/confirm", { method: "POST", body: { registrationId, success } }),
 };
@@ -77,10 +81,10 @@ export const ticketsApi = {
   createBooking: (holdGroupId, couponCode = "") =>
     request("/api/tickets/bookings", { method: "POST", body: { holdGroupId, couponCode } }),
   pay: (bookingId) => request(`/api/tickets/bookings/${bookingId}/pay`, { method: "POST" }),
-  confirm: (bookingId, providerRef, success) =>
+  confirm: (bookingId, providerRef, proof) =>
     request(`/api/tickets/bookings/${bookingId}/confirm`, {
       method: "POST",
-      body: { providerRef, success },
+      body: { providerRef, ...proof },
     }),
   cancellationReasons: () => request("/api/tickets/cancellation-reasons"),
 };

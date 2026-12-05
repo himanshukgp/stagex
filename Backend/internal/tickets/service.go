@@ -2,6 +2,9 @@ package tickets
 
 import (
 	"context"
+	"errors"
+	"github.com/iig/stagex/backend/internal/platform/razorpay"
+	"github.com/jackc/pgx/v5"
 	"time"
 
 	"github.com/iig/stagex/backend/internal/platform/httpx"
@@ -26,6 +29,7 @@ type CouponResult struct {
 // logic.go; the transactions live in the repository. This layer's job is
 // sequencing them and supplying the clock and configuration.
 type Service struct {
+	gateway *razorpay.Client
 	repo    *Repository
 	coupons CouponValidator
 	// HoldTTL is how long a selection is protected — the configured window
@@ -160,19 +164,77 @@ func (s *Service) CreateBooking(ctx context.Context, familyID, groupID, couponCo
 
 // StartPayment opens a payment attempt for a booking.
 func (s *Service) StartPayment(ctx context.Context, bookingID, familyID string) (*PaymentIntent, error) {
-	return s.repo.StartPayment(ctx, bookingID, familyID, s.now())
+	return s.repo.StartPayment(ctx, bookingID, familyID, s.now(), s.paymentGrace, s.gateway)
 }
 
-// Confirm settles a payment attempt: books the seats, allows a retry, expires
-// the hold, or — when the money arrived after the seats were lost — cancels
-// with an offline refund owed.
-func (s *Service) Confirm(ctx context.Context, bookingID, familyID, providerRef string,
-	success bool) (*ConfirmResult, error) {
-	if providerRef == "" {
-		return nil, httpx.ErrBadRequest("providerRef is required")
+// UseRazorpay configures the checkout gateway at startup.
+func (s *Service) UseRazorpay(client *razorpay.Client) { s.gateway = client }
+
+// Confirm accepts the family checkout callback. For a paid Razorpay order the
+// signature binds the browser callback to the persisted order, and the provider
+// API confirms that the exact INR amount was captured.
+func (s *Service) Confirm(ctx context.Context, bookingID, familyID string, req confirmRequest) (*ConfirmResult, error) {
+	ref := req.ProviderRef
+	if req.OrderID != "" {
+		if ref != "" && req.OrderID != ref {
+			return nil, httpx.ErrBadRequest("checkout order does not match providerRef")
+		}
+		ref = req.OrderID
 	}
-	return s.repo.ApplyConfirm(ctx, bookingID, familyID, providerRef, success,
-		s.now(), s.paymentGrace)
+	if ref == "" {
+		return nil, httpx.ErrBadRequest("payment order is required")
+	}
+	p, err := s.repo.paymentByRef(ctx, ref)
+	if errors.Is(err, pgx.ErrNoRows) || (err == nil && (p.bookingID != bookingID || p.familyID != familyID)) {
+		return nil, httpx.ErrNotFound("payment order not found")
+	}
+	if err != nil {
+		return nil, err
+	}
+
+	switch {
+	case s.gateway == nil && p.provider == "mock":
+		return s.repo.applyConfirm(ctx, p, "", req.Success, s.now(), s.paymentGrace)
+	case s.gateway != nil && p.provider == "free" && p.amount == 0:
+		return s.repo.applyConfirm(ctx, p, "", true, s.now(), s.paymentGrace)
+	case s.gateway != nil && p.provider == "razorpay":
+		if !s.gateway.VerifyCheckout(p.orderID, req.Proof) {
+			return nil, httpx.ErrBadRequest("invalid checkout signature")
+		}
+		return s.settleCapture(ctx, p, req.PaymentID)
+	default:
+		return nil, httpx.ErrConflict("the payment provider changed; please start a new booking")
+	}
+}
+
+// SettleWebhook is invoked only after the webhook handler authenticates the payload.
+func (s *Service) SettleWebhook(ctx context.Context, orderID, paymentID string) (bool, error) {
+	if s.gateway == nil {
+		return false, nil
+	}
+	p, err := s.repo.paymentByRef(ctx, orderID)
+	if errors.Is(err, pgx.ErrNoRows) || (err == nil && p.provider != "razorpay") {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	_, err = s.settleCapture(ctx, p, paymentID)
+	return true, err
+}
+
+func (s *Service) settleCapture(ctx context.Context, p bookingPayment, paymentID string) (*ConfirmResult, error) {
+	if paymentID != "" && p.settledID == paymentID {
+		return s.repo.applyConfirm(ctx, p, paymentID, true, s.now(), s.paymentGrace)
+	}
+	amount, err := razorpay.Paise(p.amount)
+	if err != nil {
+		return nil, err
+	}
+	if err = s.gateway.Captured(ctx, p.orderID, paymentID, amount); err != nil {
+		return nil, err
+	}
+	return s.repo.applyConfirm(ctx, p, paymentID, true, s.now(), s.paymentGrace)
 }
 
 // Bookings returns the family's booking history with cancellation eligibility

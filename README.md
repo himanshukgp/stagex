@@ -196,3 +196,11 @@ and role separation against a running stack.
 - Backend: [`Backend/.env.example`](Backend/.env.example)
 - Frontend: [`Frontend/.env.example`](Frontend/.env.example) (or the
   `VITE_API_BASE_URL` build arg in `docker-compose.yml`)
+
+### Razorpay Test Mode for registration and seat booking
+
+Both checkouts use one merchant. The API takes the INR amount from the stored registration or seat booking. For a ₹2 acceptance test, set one registration category fee and one seat price to ₹2 on an isolated test event, then purchase one of each. Existing event prices remain in effect.
+
+Choose `PAYMENT_PROVIDER=razorpay` and supply `RAZORPAY_KEY_ID`, `RAZORPAY_KEY_SECRET`, and `RAZORPAY_WEBHOOK_SECRET` to the participant API at runtime. This release accepts only Test Mode keys. Set the merchant's Test Mode capture setting to automatic. Subscribe to `payment.captured` at the public HTTPS endpoint `/api/payments/webhook` using the same webhook secret. For localhost, the webhook needs a publicly reachable test endpoint. The default `mock` setting keeps the existing demo available.
+
+The offline regression suite uses a local gateway fixture and PostgreSQL. Point `STAGEX_TEST_POSTGRES_URL` at a disposable PostgreSQL 16 database, then run `go test -p 1 ./...` from `Backend` and `npm ci && npm test && npm run build` from `Frontend`. The database tests create and remove their own schemas. To verify the merchant separately, complete both checkouts in Test Mode and match the two order and payment IDs in the Razorpay dashboard with the registration and booking records.

@@ -1,6 +1,9 @@
 package tickets
 
-import "time"
+import (
+	"github.com/iig/stagex/backend/internal/platform/razorpay"
+	"time"
+)
 
 // Wire shapes for the booking flow. Read models first, then request bodies.
 
@@ -167,21 +170,22 @@ type createBookingRequest struct {
 	CouponCode  string `json:"couponCode"`
 }
 
-// PaymentIntent is the mock gateway's order, mirroring the registration
-// payment flow so the frontend renders the same sheet.
+// PaymentIntent contains the stored order and checkout details for this booking.
 type PaymentIntent struct {
 	BookingID   string    `json:"bookingId"`
 	ProviderRef string    `json:"providerRef"`
 	Provider    string    `json:"provider"`
+	KeyID       string    `json:"keyId,omitempty"`
+	AmountPaise int64     `json:"amountPaise"`
 	Amount      float64   `json:"amount"`
 	Attempt     int       `json:"attempt"`
 	ExpiresAt   time.Time `json:"expiresAt"`
 }
 
 type confirmRequest struct {
+	razorpay.Proof
 	ProviderRef string `json:"providerRef"`
-	// Success simulates the gateway outcome. A real integration would verify a
-	// signed webhook instead of trusting the client.
+	// Success is accepted only for a stored mock attempt in mock mode.
 	Success bool `json:"success"`
 }
 
