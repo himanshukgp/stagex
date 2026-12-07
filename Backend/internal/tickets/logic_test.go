@@ -676,3 +676,22 @@ func TestValidateAccountSeatLimit(t *testing.T) {
 	apiErr(t, ValidateAccountSeatLimit(MaxSeatsPerAccount, 1), 409)
 	apiErr(t, ValidateAccountSeatLimit(MaxSeatsPerAccount-2, 3), 409)
 }
+
+// Only the family's own LIVE holds count toward its allowance: lapsed holds,
+// other families' holds and booked seats (counted separately) do not, and a
+// hold mid-payment counts through its grace window.
+func TestLiveHoldsOfUsesTheTimeRule(t *testing.T) {
+	now := time.Date(2026, 12, 7, 12, 0, 0, 0, time.UTC)
+	grace := 5 * time.Minute
+	states := []SeatState{
+		{Status: SeatHeld, HeldBy: "fam", HoldExpiresAt: now.Add(time.Minute)},                               // live
+		{Status: SeatHeld, HeldBy: "fam", HoldExpiresAt: now.Add(-time.Minute)},                              // lapsed
+		{Status: SeatHeld, HeldBy: "fam", HoldExpiresAt: now.Add(-time.Minute), PaymentInFlight: true},       // in grace
+		{Status: SeatHeld, HeldBy: "fam", HoldExpiresAt: now.Add(-grace - time.Second), PaymentInFlight: true}, // grace over
+		{Status: SeatHeld, HeldBy: "other", HoldExpiresAt: now.Add(time.Minute)},                             // not ours
+		{Status: SeatBooked, HeldBy: "fam", HoldExpiresAt: now.Add(time.Minute)},                             // booked
+	}
+	if n := LiveHoldsOf(states, "fam", now, grace); n != 2 {
+		t.Fatalf("live holds = %d, want 2", n)
+	}
+}

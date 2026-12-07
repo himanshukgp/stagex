@@ -290,7 +290,41 @@ func (r *Repository) HoldSeats(ctx context.Context, eventID, familyID string, se
 		eventID, familyID).Scan(&alreadyBooked); err != nil {
 		return nil, nil, err
 	}
-	if err = ValidateAccountSeatLimit(alreadyBooked, len(seatIDs)); err != nil {
+	// The family's holds on OTHER seats. status='held' only narrows the scan;
+	// whether each hold is still live is decided by LiveHoldsOf/Availability.
+	holdRows, err := tx.Query(ctx, `
+		SELECT ess.status, COALESCE(ess.held_by::text, ''), COALESCE(ess.hold_group_id::text, ''),
+		       ess.hold_expires_at,
+		       COALESCE((
+		           SELECT true FROM bookings b
+		           WHERE b.hold_group_id = ess.hold_group_id
+		             AND b.status = 'payment_processing'
+		           LIMIT 1
+		       ), false)
+		FROM event_seat_status ess
+		WHERE ess.event_id = $1 AND ess.held_by = $2 AND ess.status = 'held'
+		  AND NOT (ess.seat_id = ANY($3::uuid[]))`, eventID, familyID, seatIDs)
+	if err != nil {
+		return nil, nil, err
+	}
+	var held []SeatState
+	for holdRows.Next() {
+		var st SeatState
+		var expires *time.Time
+		if err = holdRows.Scan(&st.Status, &st.HeldBy, &st.HoldGroupID, &expires, &st.PaymentInFlight); err != nil {
+			holdRows.Close()
+			return nil, nil, err
+		}
+		if expires != nil {
+			st.HoldExpiresAt = *expires
+		}
+		held = append(held, st)
+	}
+	holdRows.Close()
+	if err = holdRows.Err(); err != nil {
+		return nil, nil, err
+	}
+	if err = ValidateAccountSeatLimit(alreadyBooked+LiveHoldsOf(held, familyID, now, grace), len(seatIDs)); err != nil {
 		return nil, nil, err
 	}
 

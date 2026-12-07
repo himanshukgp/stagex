@@ -197,13 +197,29 @@ func CanClaim(st SeatState, familyID string, now time.Time, grace time.Duration)
 	}
 }
 
+// LiveHoldsOf counts the seats among states that are actively held by family,
+// judged by Availability (time-based expiry plus payment grace), never by the
+// status column alone. Lapsed holds and other families' holds do not count.
+func LiveHoldsOf(states []SeatState, familyID string, now time.Time, grace time.Duration) int {
+	n := 0
+	for _, st := range states {
+		if Availability(st, familyID, now, grace) == AvailHeldByYou {
+			n++
+		}
+	}
+	return n
+}
+
 // ValidateAccountSeatLimit rejects a selection that would take this family past
-// its per-event seat allowance.
-func ValidateAccountSeatLimit(alreadyBooked, requested int) error {
-	if alreadyBooked+requested > MaxSeatsPerAccount {
-		return httpx.ErrConflict(fmt.Sprintf(
-			"each account can book up to %d seats per event — you already have %d",
-			MaxSeatsPerAccount, alreadyBooked))
+// its per-event seat allowance. alreadyTaken counts the family's booked seats
+// AND its live holds in other hold groups (gap #5): otherwise parallel tabs
+// could each hold ten seats and park most of a hall without paying. Seats in
+// the request that the family already holds are not counted twice.
+func ValidateAccountSeatLimit(alreadyTaken, requested int) error {
+	if alreadyTaken+requested > MaxSeatsPerAccount {
+		return httpx.NewError(409, "seat_limit", fmt.Sprintf(
+			"each account can book or hold up to %d seats per event — you already have %d",
+			MaxSeatsPerAccount, alreadyTaken))
 	}
 	return nil
 }
