@@ -246,6 +246,16 @@ a {
 .tab:hover { background: var(--cloud); color: var(--purple); }
 .tab.on { background: var(--purple-100); color: var(--purple); }
 .avatar { width: 38px; height: 38px; border-radius: 11px; background: linear-gradient(135deg, var(--pink), var(--orange)); display: grid; place-items: center; color: #fff; font-family: Poppins; font-weight: 700; font-size: 0.85rem; margin-left: auto; cursor: pointer; }
+/* Account menu (Layout.jsx): explicit Log out, plus navigation on phones. */
+.acct { margin-left: auto; position: relative; }
+.acct .avatar { margin-left: 0; }
+.acct-menu { position: absolute; right: 0; top: calc(100% + 8px); min-width: 220px; background: #fff; border: 1px solid var(--line); border-radius: var(--r-md); box-shadow: var(--sh-md); padding: 6px; z-index: 50; }
+.acct-who { display: flex; flex-direction: column; padding: 8px 10px 10px; border-bottom: 1px solid var(--line); margin-bottom: 4px; font-size: 0.85rem; }
+.acct-who .muted { font-size: 0.75rem; }
+.acct-item { display: block; width: 100%; text-align: left; border: none; background: none; font-family: Poppins; font-weight: 600; font-size: 0.86rem; color: var(--ink); padding: 11px 10px; border-radius: 9px; cursor: pointer; }
+.acct-item:hover, .acct-item.on { background: var(--purple-100); color: var(--purple); }
+.acct-logout { color: var(--red); border-top: 1px solid var(--line); border-radius: 0 0 9px 9px; margin-top: 4px; }
+@media (min-width: 901px) { .acct-nav { display: none; } }
 
 /* ---- Event cards ---- */
 .ecards { display: grid; grid-template-columns: repeat(3, 1fr); gap: 16px; }

@@ -9,7 +9,7 @@ import { Button, Field, Panel, Alert } from "../components";
 // ClientDesignWeb §3. In development the backend returns the OTP, which we show
 // as a hint so the flow is testable without an SMS gateway.
 export default function AuthPage() {
-  const { login } = useAuth();
+  const { login, sessionExpired } = useAuth();
   const navigate = useNavigate();
   const [mode, setMode] = useState("login"); // login | register
   // OTP login stays off until real SMS delivery exists; see auth/service.go.
@@ -107,6 +107,9 @@ export default function AuthPage() {
           </button>
         </div>
 
+        {sessionExpired && !error && (
+          <div className="alert">Your session has expired. Please log in again.</div>
+        )}
         <Alert>{error}</Alert>
 
         <Field

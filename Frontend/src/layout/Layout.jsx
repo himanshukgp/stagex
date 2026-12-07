@@ -1,12 +1,21 @@
-import { NavLink, useNavigate } from "react-router-dom";
+import { useEffect, useRef, useState } from "react";
+import { NavLink, useLocation, useNavigate } from "react-router-dom";
 import { useAuth } from "../context/AuthContext";
 import { initials } from "../components";
 
-// Layout — the sticky StageX top bar plus the routed page content. Tabs only
-// show when authenticated; the avatar toggles login/logout.
+// Layout — the sticky StageX top bar plus the routed page content.
+//
+// Signed in, the avatar opens an account menu with an explicit "Log out"
+// (gap analysis #1: tapping the avatar used to log out at once, with only a
+// hover tooltip as warning, which phones never show). Below 900px the tab
+// bar is hidden by theme.css, so the same menu also carries the navigation:
+// before this, a phone had no way to reach My Events or My People at all.
 export default function Layout({ children }) {
   const { family, isAuthenticated, logout } = useAuth();
   const navigate = useNavigate();
+  const location = useLocation();
+  const [menuOpen, setMenuOpen] = useState(false);
+  const menuRef = useRef(null);
 
   const tabs = [
     { to: "/discover", label: "Discover" },
@@ -15,6 +24,28 @@ export default function Layout({ children }) {
     { to: "/my/people", label: "My People" },
     { to: "/my/certificates", label: "Certificates" },
   ];
+
+  // Close the menu on navigation and on any tap outside it.
+  useEffect(() => setMenuOpen(false), [location.pathname]);
+  useEffect(() => {
+    if (!menuOpen) return undefined;
+    const onDown = (e) => {
+      if (menuRef.current && !menuRef.current.contains(e.target)) setMenuOpen(false);
+    };
+    const onKey = (e) => e.key === "Escape" && setMenuOpen(false);
+    document.addEventListener("pointerdown", onDown);
+    document.addEventListener("keydown", onKey);
+    return () => {
+      document.removeEventListener("pointerdown", onDown);
+      document.removeEventListener("keydown", onKey);
+    };
+  }, [menuOpen]);
+
+  const doLogout = () => {
+    setMenuOpen(false);
+    logout();
+    navigate("/auth");
+  };
 
   return (
     <>
@@ -49,18 +80,38 @@ export default function Layout({ children }) {
           )}
 
           {isAuthenticated ? (
-            <button
-              className="avatar"
-              title={`${family.displayName} — click to log out`}
-              onClick={() => {
-                logout();
-                navigate("/auth");
-              }}
-            >
-              {initials(family.displayName) || "SX"}
-            </button>
+            <div className="acct" ref={menuRef}>
+              <button
+                className="avatar"
+                aria-haspopup="menu"
+                aria-expanded={menuOpen}
+                aria-label={`Account menu for ${family.displayName}`}
+                onClick={() => setMenuOpen((o) => !o)}
+              >
+                {initials(family.displayName) || "SX"}
+              </button>
+              {menuOpen && (
+                <div className="acct-menu" role="menu">
+                  <div className="acct-who">
+                    <b>{family.displayName}</b>
+                    {family.phone && <span className="muted">{family.phone}</span>}
+                  </div>
+                  <div className="acct-nav">
+                    {tabs.map((t) => (
+                      <NavLink key={t.to} to={t.to} role="menuitem"
+                        className={({ isActive }) => `acct-item ${isActive ? "on" : ""}`}>
+                        {t.label}
+                      </NavLink>
+                    ))}
+                  </div>
+                  <button className="acct-item acct-logout" role="menuitem" onClick={doLogout}>
+                    Log out
+                  </button>
+                </div>
+              )}
+            </div>
           ) : (
-            <button className="avatar" title="Login" onClick={() => navigate("/auth")}>
+            <button className="avatar" aria-label="Log in" title="Log in" onClick={() => navigate("/auth")}>
               ⇥
             </button>
           )}

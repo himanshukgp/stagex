@@ -20,6 +20,27 @@ function authHeader() {
   return token ? { Authorization: `Bearer ${token}` } : {};
 }
 
+// SESSION_EXPIRED_EVENT is dispatched on window when the server rejects the
+// stored token. AuthContext listens, forgets the family and the protected
+// routes send the user to /auth with an explanation (gap analysis #1).
+export const SESSION_EXPIRED_EVENT = "stagex:session-expired";
+
+/**
+ * isSessionExpiry: a 401 means "your session is over" only when this request
+ * carried a token and was not itself a login/OTP call (a wrong password is
+ * also a 401, and must not log anyone out).
+ */
+export function isSessionExpiry(path, status, sentToken) {
+  return status === 401 && sentToken && !path.startsWith("/api/auth/");
+}
+
+function expireSession() {
+  localStorage.removeItem(TOKEN_STORAGE_KEY);
+  if (typeof window !== "undefined" && typeof window.dispatchEvent === "function") {
+    window.dispatchEvent(new Event(SESSION_EXPIRED_EVENT));
+  }
+}
+
 /**
  * request performs a JSON API call and unwraps the {data} envelope.
  * @param {string} path   e.g. "/api/events"
@@ -36,11 +57,12 @@ export async function request(path, { method = "GET", body, query } = {}) {
     if (qs) url += `?${qs}`;
   }
 
+  const auth = authHeader();
   const res = await fetch(url, {
     method,
     headers: {
       "Content-Type": "application/json",
-      ...authHeader(),
+      ...auth,
     },
     body: body ? JSON.stringify(body) : undefined,
   });
@@ -51,6 +73,10 @@ export async function request(path, { method = "GET", body, query } = {}) {
   const payload = await res.json().catch(() => ({}));
   if (!res.ok) {
     const err = payload.error || {};
+    if (isSessionExpiry(path, res.status, !!auth.Authorization)) {
+      expireSession();
+      throw new ApiError("Your session has expired. Please log in again.", "session_expired", 401);
+    }
     throw new ApiError(err.message || "Request failed", err.code, res.status);
   }
   return payload.data;
