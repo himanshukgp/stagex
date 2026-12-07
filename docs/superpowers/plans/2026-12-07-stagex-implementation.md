@@ -266,6 +266,24 @@ Open, with owners:
 - **Rescheduling** (§7 "applicable refund options"): the options are not defined; Ops can use the organizer basis meanwhile: business owner.
 - Catalogue scope (item 3): business owner. Merchant sandbox access (checkpoint 2): merchant account holder.
 
+#### Item 1 record: walkthrough, API level only (2026-12-07)
+
+**Status: still open for the visual check.** Browser tools were not available this session (the Chrome extension was not installed), so no screen was seen or clicked. What was run instead: scratchpad `ckpt3/walk_stack.sh` (both binaries on 8080/8081 against a fresh `ckpt3_walk` database, mock gateway, collections open, both Vite dev servers on 5173/5174), then `ckpt3/walk_api.sh`, which makes the same API calls the screens make.
+
+| Step (screen) | Result |
+|---|---|
+| Direct load of `/`, `/discover`, `/policies/cancellation-refunds`, `/my/events`, `/my/bookings`, `/auth`; admin `/login`, `/ops/refunds`, `/ops/ticket-sales`, `/ops/events`, `/event/events` | all 200 (dev server; served-from-nginx refresh is a checkpoint 4 item) |
+| Event Admin creates "Walkthrough Recital" (no venue), adds a category, publishes | 201 / 201 / 200; Ops Venue tab shows no hall |
+| **Ops assigns Nehru Auditorium on the Venue tab**, reloads | 200; reload: Nehru Auditorium, map published, not locked |
+| Participant signs up; Discover lists the event; event page | venue Nehru Auditorium, seats available |
+| Seat picker | hall Nehru Auditorium, 478 sellable seats; seat P1 belongs to Nehru Auditorium's map (DB check) |
+| **Participant selects and holds P1** | 201; seat reads `held_by_you`; Ops occupancy `held`; Venue tab now locked (1 live hold) |
+| Booking, mock pay, confirm | confirmed `SX-JB9G56`; seat `booked`; My Bookings: Nehru Auditorium, `canCancel` true, policy `iig-2026-12-07`, deadline payment + 48h (IST) |
+
+Script defects, not product defects: an inline JSON body (bash 3.2 quoting) made the first confirm 400, rerun with the body in a variable; the quote check read a wrong field name (the call returned 200).
+
+Remaining for a person with a browser (owner: engineering or the user): log in as the walkthrough family (phone 9876511111, local fixture password in `ckpt3/walk_api.sh`) and check My Bookings' deadline text, the cancel dialog and the policy link; My Events statuses and Back links; the phone-width account menu; admin Venue tab, wizard type/fee edit, and the Refunds & Exceptions "Record a cancellation request" dialog (preview then confirm).
+
 ## Checkpoint 4 — Finish account flows and the Razorpay review pages
 
 - [ ] Recheck #1, B1, A5 and A7 on the current auth implementation. Fix mobile logout in Layout.jsx and expired sessions in Frontend/src/api/client.js. Verify production signup and account recovery. Exercise rate limits on auth, OTP, registration and hold paths, including normal use by a family. Confirm production responses never expose development OTPs.
