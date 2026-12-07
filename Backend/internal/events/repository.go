@@ -82,20 +82,29 @@ func (r *pgRepository) GetByID(ctx context.Context, id string) (*Event, error) {
 		       e.slots_total, (SELECT cap.slots_filled FROM v_event_capacity cap WHERE cap.event_id = e.id),
 		       e.start_date, e.end_date,
 		       e.status, e.cover_gradient, COALESCE(et.name,''),
-		       e.rounds_detail, e.rubric, e.judge_ids
+		       e.rounds_detail, e.rubric, e.judge_ids,
+		       COALESCE(h.id::text,''), COALESCE(h.name,''), COALESCE(h.city,''),
+		       COALESCE(m.status = 'published', false)
 		FROM events e
 		LEFT JOIN admin_event_types et ON et.id = e.event_type_id
+		LEFT JOIN admin_halls h ON h.id = e.hall_id AND e.mode <> 'online'
+		LEFT JOIN admin_hall_seat_maps m ON m.hall_id = h.id
 		WHERE e.id = $1`, id)
 	var e Event
 	var roundsJSON, rubricJSON, judgesJSON []byte
+	var venue Venue
 	if err := row.Scan(&e.ID, &e.Name, &e.Tagline, &e.City, &e.Mode, &e.Rounds,
 		&e.Fee, &e.SlotsTotal, &e.SlotsFilled, &e.StartDate, &e.EndDate,
 		&e.Status, &e.CoverGradient, &e.EventType,
-		&roundsJSON, &rubricJSON, &judgesJSON); err != nil {
+		&roundsJSON, &rubricJSON, &judgesJSON,
+		&venue.HallID, &venue.Name, &venue.City, &e.SeatsAvailable); err != nil {
 		if err == pgx.ErrNoRows {
 			return nil, nil
 		}
 		return nil, err
+	}
+	if venue.HallID != "" {
+		e.Venue = &venue
 	}
 	if len(roundsJSON) > 0 {
 		_ = json.Unmarshal(roundsJSON, &e.RoundsDetail)

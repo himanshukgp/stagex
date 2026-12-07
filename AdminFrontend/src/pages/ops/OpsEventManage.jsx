@@ -3,9 +3,9 @@ import { opsApi } from "../../api/endpoints";
 import { downloadFile } from "../../api/client";
 import { Button, Field, Modal, Alert, Badge, Empty } from "../../components/ui";
 
-// OpsEventManage is the Operations per-event hub: assign crew, book expenses,
-// view P&L, export the report, and archive (download + purge) the event.
-const TABS = ["Crew", "Vendors", "Sponsors", "Expenses", "P&L", "Export", "Archive"];
+// OpsEventManage is the Operations per-event hub: assign the venue and crew,
+// book expenses, view P&L, export the report, and archive (download + purge).
+const TABS = ["Venue", "Crew", "Vendors", "Sponsors", "Expenses", "P&L", "Export", "Archive"];
 
 export default function OpsEventManage({ event, onClose, onArchived }) {
   const [tab, setTab] = useState(0);
@@ -18,14 +18,82 @@ export default function OpsEventManage({ event, onClose, onArchived }) {
           </span>
         ))}
       </div>
-      {tab === 0 && <CrewTab event={event} />}
-      {tab === 1 && <VendorsTab event={event} />}
-      {tab === 2 && <SponsorsTab event={event} />}
-      {tab === 3 && <ExpensesTab event={event} />}
-      {tab === 4 && <PnLTab event={event} />}
-      {tab === 5 && <ExportTab event={event} />}
-      {tab === 6 && <ArchiveTab event={event} onArchived={onArchived} />}
+      {tab === 0 && <VenueTab event={event} />}
+      {tab === 1 && <CrewTab event={event} />}
+      {tab === 2 && <VendorsTab event={event} />}
+      {tab === 3 && <SponsorsTab event={event} />}
+      {tab === 4 && <ExpensesTab event={event} />}
+      {tab === 5 && <PnLTab event={event} />}
+      {tab === 6 && <ExportTab event={event} />}
+      {tab === 7 && <ArchiveTab event={event} onArchived={onArchived} />}
     </Modal>
+  );
+}
+
+// ---- Venue: which hall the event runs in -----------------------------------
+// The hall's PUBLISHED seat map is what participants book. The server locks
+// the venue while the current hall has live holds or active bookings, so a
+// change can never silently move sold or held seats.
+function VenueTab({ event }) {
+  const [venue, setVenue] = useState(null);
+  const [halls, setHalls] = useState([]);
+  const [hallId, setHallId] = useState("");
+  const [error, setError] = useState("");
+  const [notice, setNotice] = useState("");
+  const [busy, setBusy] = useState(false);
+
+  const load = async () => {
+    try {
+      const v = await opsApi.venue.get(event.id);
+      setVenue(v);
+      setHallId(v.hallId || "");
+      setHalls((await opsApi.halls.list()) || []);
+    } catch (e) { setError(e.message); }
+  };
+  useEffect(() => { load(); /* eslint-disable-next-line */ }, [event.id]);
+
+  const save = async () => {
+    setError(""); setNotice(""); setBusy(true);
+    try {
+      const v = await opsApi.venue.set(event.id, hallId);
+      setVenue(v);
+      setNotice(v.hallId ? `Venue set to ${v.hallName}.` : "Venue cleared.");
+    } catch (e) { setError(e.message); }
+    finally { setBusy(false); }
+  };
+
+  if (!venue) return <Alert>{error}</Alert>;
+  const online = venue.mode === "online";
+  const mapNote = !venue.hallId ? "No venue: seat booking is off for this event."
+    : venue.seatMapStatus === "published" ? "Seat booking uses this hall's published seat map."
+    : venue.seatMapStatus === "draft" ? "This hall's seat map is still a draft: publish it to open seat booking."
+    : "This hall has no seat map yet: design and publish one to open seat booking.";
+
+  return (
+    <div>
+      <Alert>{error}</Alert>
+      {notice && <div className="alert ok">{notice}</div>}
+      <p style={{ fontSize: ".9rem" }}>
+        Current venue: <b>{venue.hallId ? `${venue.hallName}, ${venue.hallCity}` : "none"}</b>{" "}
+        {venue.seatMapStatus && <Badge tone={venue.seatMapStatus === "published" ? "open" : "pending"}>{venue.seatMapStatus} seat map</Badge>}
+      </p>
+      <p className="muted" style={{ fontSize: ".8rem" }}>{online ? "Online event: it has no venue." : mapNote}</p>
+      {venue.locked && (
+        <p className="muted" style={{ fontSize: ".8rem" }}>
+          Locked: {venue.activeBookings} active booking(s) and {venue.liveHolds} held seat(s) on this hall.
+          Cancel or refund them before moving the event.
+        </p>
+      )}
+      {!online && (
+        <div className="frow mt">
+          <Field as="select" label="Hall" value={hallId || "none"} disabled={venue.locked}
+            onChange={(v) => setHallId(v === "none" ? "" : v)}
+            options={[{ value: "none", label: "— no venue —" },
+              ...halls.filter((h) => h.isActive || h.id === venue.hallId).map((h) => ({ value: h.id, label: `${h.name} · ${h.city}` }))]} />
+          <div><Button onClick={save} disabled={busy || venue.locked || hallId === (venue.hallId || "")}>Save venue</Button></div>
+        </div>
+      )}
+    </div>
   );
 }
 

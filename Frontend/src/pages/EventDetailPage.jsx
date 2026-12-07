@@ -249,7 +249,7 @@ export default function EventDetailPage() {
         <Badge tone="gold">{event.eventType || event.mode}</Badge>
         <h1 style={{ marginTop: 8 }}>{event.name}</h1>
         <p style={{ opacity: 0.85 }}>
-          📍 {event.city} · {event.rounds} rounds · {event.mode} ·{" "}
+          📍 {event.venue ? `${event.venue.name}, ${event.venue.city}` : event.city} · {event.rounds} rounds · {event.mode} ·{" "}
           {event.fee > 0 ? `from ₹${event.fee}` : "Free"}
         </p>
       </div>
@@ -260,6 +260,7 @@ export default function EventDetailPage() {
           REGISTERING a performer (the flow below) and BOOKING A SEAT to watch.
           Seat booking only appears when the event's hall has a published
           seating arrangement, which is what `seatsAvailable` reports. */}
+      {event.seatsAvailable && (
       <Panel title="Watch this event">
         <p className="muted mb" style={{ fontSize: ".85rem" }}>
           Book reserved seats to attend as an audience member. Pick your seats on
@@ -275,6 +276,7 @@ export default function EventDetailPage() {
           </Button>
         )}
       </Panel>
+      )}
 
       {!isAuthenticated ? (
         <Panel title="Login to register">

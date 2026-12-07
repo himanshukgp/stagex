@@ -70,6 +70,13 @@ export const opsApi = {
     remove: (id) => request(`/admin/ops/expenses/${id}`, { method: "DELETE" }),
   },
   pnl: (eventId) => request(`/admin/ops/events/${eventId}/pnl`),
+  // The event's venue (hall). Its published seat map drives seat booking.
+  // hallId "" clears it; the API refuses a change while the current hall has
+  // live holds or active bookings (409 venue_locked).
+  venue: {
+    get: (eventId) => request(`/admin/ops/events/${eventId}/venue`),
+    set: (eventId, hallId) => request(`/admin/ops/events/${eventId}/venue`, { method: "PUT", body: { hallId } }),
+  },
   // Ticket sales oversight — read-mostly. The one write is settling an
   // offline refund, which is deliberately an admin-only action because money
   // is never returned automatically.

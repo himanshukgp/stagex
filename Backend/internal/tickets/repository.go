@@ -53,7 +53,7 @@ func (r *Repository) eventHeader(ctx context.Context, eventID string) (*EventHea
 		FROM events e
 		JOIN admin_halls h ON h.id = e.hall_id
 		JOIN admin_hall_seat_maps m ON m.hall_id = h.id AND m.status = 'published'
-		WHERE e.id = $1`, eventID).
+		WHERE e.id = $1 AND e.mode <> 'online'`, eventID).
 		Scan(&h.EventID, &h.EventName, &h.EventCity, &h.EventStart, &h.EventStatus,
 			&h.HallName, &h.HallCity, &h.CanvasWidth, &h.CanvasHeight)
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -258,6 +258,14 @@ func (r *Repository) HoldSeats(ctx context.Context, eventID, familyID string, se
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 
+	// Pin the event's venue for this transaction. Ops changes a venue with the
+	// event row FOR UPDATE (AdminBackend operationaladmin/venue.go), so a venue
+	// change and a new hold cannot interleave: whichever commits first is seen
+	// by the other. Holds only share-lock, so they never block each other.
+	if _, err = tx.Exec(ctx, `SELECT 1 FROM events WHERE id = $1 FOR SHARE`, eventID); err != nil {
+		return nil, nil, err
+	}
+
 	// Only seats that are actually sellable and belong to THIS event's hall may
 	// be claimed. A seat id from another venue simply resolves to nothing.
 	var sellable int
@@ -265,7 +273,7 @@ func (r *Repository) HoldSeats(ctx context.Context, eventID, familyID string, se
 		SELECT count(*)
 		FROM admin_hall_seats s
 		JOIN admin_hall_seat_maps m ON m.id = s.seat_map_id AND m.status = 'published'
-		JOIN events e ON e.hall_id = m.hall_id AND e.id = $1
+		JOIN events e ON e.hall_id = m.hall_id AND e.id = $1 AND e.mode <> 'online'
 		WHERE s.id = ANY($2::uuid[]) AND s.is_active AND s.kind <> 'house'`,
 		eventID, seatIDs).Scan(&sellable); err != nil {
 		return nil, nil, err

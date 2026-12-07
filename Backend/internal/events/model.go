@@ -29,6 +29,18 @@ type Event struct {
 	RoundsDetail  []Round     `json:"roundsDetail,omitempty"`
 	Rubric        []Criterion `json:"rubric,omitempty"`
 	Judges        []string    `json:"judges,omitempty"`
+	// Venue is the hall Ops assigned (nil for online events or none yet).
+	// SeatsAvailable is true only when that hall has a PUBLISHED seat map,
+	// i.e. when seat booking can open; the page offers booking only then.
+	Venue          *Venue `json:"venue,omitempty"`
+	SeatsAvailable bool   `json:"seatsAvailable"`
+}
+
+// Venue is the assigned hall, as shown on the event detail page.
+type Venue struct {
+	HallID string `json:"hallId"`
+	Name   string `json:"name"`
+	City   string `json:"city"`
 }
 
 // Round is one named round in an event (Judging wizard step 2).
