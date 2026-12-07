@@ -1,5 +1,5 @@
-import { useEffect, useMemo, useState } from "react";
-import { useNavigate, useParams } from "react-router-dom";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { Link, useLocation, useNavigate, useParams } from "react-router-dom";
 import { eventsApi, peopleApi, registrationsApi, couponsApi, paymentsApi } from "../api/endpoints";
 import { useAuth } from "../context/AuthContext";
 import { Button, Panel, Field, Stepper, Badge, Spinner, Alert, Empty, initials } from "../components";
@@ -13,9 +13,17 @@ const STEPS = ["Participants", "Payment", "Confirmed"];
 // EventDetailPage hosts the full 3-step registration flow (ClientDesignWeb §5):
 // choose participants (with per-person eligibility) → payment (coupon + retry)
 // → confirmation with entry IDs.
+//
+// Navigation (gap analysis #3, #4): "Back to participants" keeps the server
+// draft. Continuing with the same selection gets the SAME draft and its open
+// payment order back, so going back never strands or duplicates a payment;
+// changing the selection replaces the draft server-side. My Events can
+// resume a draft by opening this page with { state: { resume: selection } }.
 export default function EventDetailPage() {
   const { id } = useParams();
   const navigate = useNavigate();
+  const location = useLocation();
+  const resumeRequest = useRef(location.state?.resume || null);
   const { isAuthenticated, family } = useAuth();
   const salesClosed = useSalesClosed();
 
@@ -107,14 +115,18 @@ export default function EventDetailPage() {
     setStep(1);
   };
 
-  const proceedToPayment = async () => {
-    setError("");
-    setBusy(true);
-    const draft = {
+  const proceedToPayment = () =>
+    startDraft({
       eventId: id,
       couponCode: couponPreview?.valid ? couponCode : "",
       entries: selectedEntries,
-    };
+    });
+
+  // startDraft asks the server for the family's draft for this selection (new
+  // or reused) and opens, or reuses, its payment order.
+  const startDraft = async (draft) => {
+    setError("");
+    setBusy(true);
     try {
       if (salesClosed) {
         await showQuote(draft);
@@ -129,10 +141,35 @@ export default function EventDetailPage() {
       if (isSalesClosed(e) && step === 0) {
         try { await showQuote(draft); } catch (qe) { setError(qe.message); }
       } else {
-        setError(e.message);
+        handleDraftError(e);
       }
     } finally {
       setBusy(false);
+    }
+  };
+
+  // Resume from My Events: restore the selection, then continue as if the
+  // family pressed "Continue to payment" (once; the state is then cleared so
+  // a refresh does not repeat it, though repeating would be harmless).
+  useEffect(() => {
+    const draft = resumeRequest.current;
+    if (!draft || !event || !isAuthenticated || step !== 0) return;
+    resumeRequest.current = null;
+    navigate(location.pathname, { replace: true, state: null });
+    setSelection(Object.fromEntries(draft.entries.map((en) => [en.personId, en.eventCategoryId])));
+    setCouponCode(draft.couponCode || "");
+    if (draft.couponCode) setCouponPreview({ valid: true });
+    startDraft(draft);
+  }, [event, isAuthenticated]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // A lapsed draft cannot be paid: drop back to step 0 with the selection
+  // intact so "Continue" starts a fresh one (capacity is re-checked).
+  const handleDraftError = (e) => {
+    setError(e.message);
+    if (e.code === "draft_expired") {
+      setRegistration(null);
+      setOrder(null);
+      setStep(0);
     }
   };
 
@@ -142,8 +179,31 @@ export default function EventDetailPage() {
     try {
       setOrder(await paymentsApi.createOrder(registration.id));
     } catch (e) {
-      setError(e.message);
+      handleDraftError(e);
       if (e.code === "payment_locked") setLocked(true);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  // Back keeps the draft and its open order on the server.
+  const backToParticipants = () => {
+    setError("");
+    setOrder(null);
+    setStep(0);
+  };
+
+  const discardDraft = async () => {
+    if (!window.confirm("Discard this unpaid registration? Its places are released.")) return;
+    setError("");
+    setBusy(true);
+    try {
+      await registrationsApi.discard(registration.id);
+      setRegistration(null);
+      setOrder(null);
+      setStep(0);
+    } catch (e) {
+      setError(e.message);
     } finally {
       setBusy(false);
     }
@@ -179,6 +239,9 @@ export default function EventDetailPage() {
 
   return (
     <>
+      <div className="mb" style={{ fontSize: ".85rem" }}>
+        <Link to="/discover" style={{ color: "var(--purple)" }}>← Back to Discover</Link>
+      </div>
       <div
         className={`cov grad-${event.coverGradient || "purple"}`}
         style={{ borderRadius: "var(--r-lg)", padding: 22, color: "#fff", marginBottom: 16, minHeight: 90 }}
@@ -358,15 +421,29 @@ export default function EventDetailPage() {
                 <b>Total</b><b>₹{registration.total}</b>
               </div>
 
+              {registration.id && registration.expiresAt && (
+                <p className="muted mt" style={{ fontSize: ".82rem" }}>
+                  Places held until{" "}
+                  {new Date(registration.expiresAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}.
+                  You can go back and return without losing your payment.
+                </p>
+              )}
               {order && <p className="muted mt">Attempt {order.attempt} of 3</p>}
               {!locked && <PaymentActions order={order} busy={busy}
                 awaitingVerification={checkout?.awaitingVerification}
                 salesClosed={registration.id ? false : (salesClosed || true)}
                 onPrepare={prepareOrder} onPay={pay} />}
-              {!registration.id && (
-                <Button variant="o" className="mt" onClick={() => setStep(0)}>
-                  ← Back to participants
-                </Button>
+              {/* Hidden while a gateway payment is being verified, so the
+                  buyer cannot walk away from money already in flight. */}
+              {!busy && !checkout?.awaitingVerification && (
+                <div className="row mt" style={{ gap: 8 }}>
+                  <Button variant="o" onClick={backToParticipants}>
+                    ← Back to participants
+                  </Button>
+                  {registration.id && (
+                    <Button variant="o" onClick={discardDraft}>Discard registration</Button>
+                  )}
+                </div>
               )}
             </Panel>
           )}

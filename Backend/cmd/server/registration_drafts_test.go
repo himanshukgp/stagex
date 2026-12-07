@@ -201,6 +201,33 @@ func TestOfflineAndOnlineShareCapacity(t *testing.T) {
 	}
 }
 
+// #3/#4: "Complete payment" in My Events resubmits the listed selection; the
+// server answers with the SAME draft and the SAME open gateway order, so the
+// buyer resumes rather than starting a second purchase.
+func TestResumeFromMyEventsReusesDraftAndOrder(t *testing.T) {
+	h := newCheckoutHarness(t)
+	regID, orderID := h.newRegistration()
+	list := h.list("/api/my/events", h.token)
+	if len(list) != 1 || list[0]["status"] != "pending" || list[0]["expiresAt"] == nil {
+		t.Fatalf("my events: %v", list)
+	}
+	var entries []fields
+	for _, raw := range list[0]["entries"].([]any) {
+		en := raw.(map[string]any)
+		entries = append(entries, fields{"personId": en["personId"], "eventCategoryId": en["eventCategoryId"]})
+	}
+	resumed := h.post("/api/registrations", fields{"eventId": list[0]["eventId"], "couponCode": list[0]["couponCode"], "entries": entries}, 201)
+	order := h.post("/api/payments/order", fields{"registrationId": resumed["id"]}, 201)
+	if resumed["id"] != regID || order["orderRef"] != orderID || h.merchant.orderCount() != 1 {
+		t.Fatalf("resume made a new purchase: %v / %v", resumed["id"], order["orderRef"])
+	}
+	// Discarding from My Events hides the draft.
+	h.call("DELETE", "/api/registrations/"+regID, h.token, nil, 200)
+	if list := h.list("/api/my/events", h.token); len(list) != 0 {
+		t.Fatalf("discarded draft still listed: %v", list)
+	}
+}
+
 // A2: My Events reports the real state of each registration.
 func TestMyEventsReportsRealStatus(t *testing.T) {
 	h := newCheckoutHarness(t)

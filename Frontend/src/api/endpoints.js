@@ -42,6 +42,8 @@ export const registrationsApi = {
   // The same priced summary as create, persisted nowhere (works while
   // collections are closed).
   quote: (payload) => request("/api/registrations/quote", { method: "POST", body: payload }),
+  // Abandon an unpaid draft and release its places (idempotent).
+  discard: (id) => request(`/api/registrations/${id}`, { method: "DELETE" }),
 };
 
 export const paymentsApi = {

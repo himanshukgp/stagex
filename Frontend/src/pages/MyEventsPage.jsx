@@ -1,33 +1,55 @@
-import { useEffect, useState } from "react";
-import { myApi } from "../api/endpoints";
-import { Panel, Badge, Spinner, Alert, Empty, Pagination, usePaged } from "../components";
+import { useCallback, useEffect, useState } from "react";
+import { useNavigate } from "react-router-dom";
+import { myApi, registrationsApi } from "../api/endpoints";
+import { Panel, Badge, Button, Spinner, Alert, Empty, Pagination, usePaged } from "../components";
+import { describeRegistration, resumeDraft } from "../utils/registrationStatus";
 
-const regTone = { paid: "open", pending: "pending", held: "pending", cancelled: "done" };
 const posTone = { gold: "gold", silver: "purple", bronze: "pending", participation: "done" };
 
 // MyEventsPage — the family's registrations with per-participant entries, plus
 // the Event Admin's notifications, media, winners and certificates (§6).
+// Unpaid drafts are labelled as such, with Complete payment / Discard.
 export default function MyEventsPage() {
+  const navigate = useNavigate();
   const [items, setItems] = useState([]);
   const [notes, setNotes] = useState([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
+  const [busyId, setBusyId] = useState("");
 
   const { pageItems, page, setPage, totalPages } = usePaged(items, 6);
 
-  useEffect(() => {
-    (async () => {
-      try {
-        const [events, notifications] = await Promise.all([myApi.events(), myApi.notifications()]);
-        setItems(events || []);
-        setNotes(notifications || []);
-      } catch (e) {
-        setError(e.message);
-      } finally {
-        setLoading(false);
-      }
-    })();
+  const load = useCallback(async () => {
+    try {
+      const [events, notifications] = await Promise.all([myApi.events(), myApi.notifications()]);
+      setItems(events || []);
+      setNotes(notifications || []);
+    } catch (e) {
+      setError(e.message);
+    } finally {
+      setLoading(false);
+    }
   }, []);
+
+  useEffect(() => { load(); }, [load]);
+
+  // Resume re-opens the event with the same selection; the server answers
+  // with the same draft and its open payment order.
+  const resume = (r) => navigate(`/events/${r.eventId}`, { state: { resume: resumeDraft(r) } });
+
+  const discard = async (r) => {
+    if (!window.confirm(`Discard the unpaid registration for ${r.eventName}? Its places are released.`)) return;
+    setError("");
+    setBusyId(r.registrationId);
+    try {
+      await registrationsApi.discard(r.registrationId);
+      await load();
+    } catch (e) {
+      setError(e.message);
+    } finally {
+      setBusyId("");
+    }
+  };
 
   if (loading) return <Spinner />;
 
@@ -57,15 +79,31 @@ export default function MyEventsPage() {
         <Empty>No registrations yet — discover an event to get started.</Empty>
       ) : (
         <>
-          {pageItems.map((r) => (
+          {pageItems.map((r) => {
+            const view = describeRegistration(r);
+            return (
             <Panel
               key={r.registrationId}
               title={r.eventName}
-              actions={<Badge tone={regTone[r.status] || "purple"}>{r.status}</Badge>}
+              actions={<Badge tone={view.tone}>{view.label}</Badge>}
             >
               <div className="muted mb" style={{ fontSize: ".82rem" }}>
-                📍 {r.city} · {new Date(r.startDate).toLocaleDateString()} · Paid ₹{r.total}
+                📍 {r.city} · {new Date(r.startDate).toLocaleDateString()} · {view.amount}
               </div>
+              {(view.canResume || view.canDiscard) && (
+                <div className="row mb" style={{ gap: 8 }}>
+                  {view.canResume && (
+                    <Button variant="g" size="sm" disabled={busyId === r.registrationId} onClick={() => resume(r)}>
+                      {view.resumeLabel}
+                    </Button>
+                  )}
+                  {view.canDiscard && (
+                    <Button variant="o" size="sm" disabled={busyId === r.registrationId} onClick={() => discard(r)}>
+                      Discard
+                    </Button>
+                  )}
+                </div>
+              )}
               {r.entries.map((en) => (
                 <div className="row spread" key={en.entryId} style={{ padding: "6px 0", borderBottom: "1px solid var(--line)" }}>
                   <span>{en.personName} · {en.categoryName}</span>
@@ -115,7 +153,8 @@ export default function MyEventsPage() {
                 </div>
               )}
             </Panel>
-          ))}
+            );
+          })}
           <Pagination page={page} totalPages={totalPages} onChange={setPage} />
         </>
       )}

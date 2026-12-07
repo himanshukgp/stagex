@@ -28,6 +28,10 @@ type RegisteredEvent struct {
 	ExpiresAt      *time.Time   `json:"expiresAt,omitempty"`
 	EventStatus    string       `json:"eventStatus"`
 	Total          float64      `json:"total"`
+	// CouponCode, with each entry's person and category, lets the client
+	// resume a draft by asking for the same selection again (the server then
+	// returns the same draft and its open payment order).
+	CouponCode     string       `json:"couponCode,omitempty"`
 	Entries        []EntryBrief `json:"entries"`
 	Media          []MediaItem  `json:"media"`        // photos/videos from the Event Admin
 	Winners        []Winner     `json:"winners"`      // event-wide podium
@@ -56,7 +60,9 @@ type CertItem struct {
 
 // EntryBrief is a participant entry within a registered event.
 type EntryBrief struct {
-	EntryID      string `json:"entryId"`
+	EntryID         string `json:"entryId"`
+	PersonID        string `json:"personId"`
+	EventCategoryID string `json:"eventCategoryId"`
 	PersonName   string `json:"personName"`
 	CategoryName string `json:"categoryName"`
 	EntryCode    string `json:"entryCode"`
@@ -79,7 +85,7 @@ func (s *Service) List(ctx context.Context, familyID string) ([]RegisteredEvent,
 		            THEN CASE WHEN COALESCE(r.expires_at > now(), false) THEN 'pending' ELSE 'expired' END
 		            ELSE r.status END,
 		       CASE WHEN r.status IN ('pending','held') THEN r.expires_at END,
-		       e.status, r.total
+		       e.status, r.total, COALESCE(r.coupon_code,'')
 		FROM registrations r
 		JOIN events e ON e.id = r.event_id
 		WHERE r.family_id = $1 AND r.status <> 'discarded'
@@ -95,7 +101,7 @@ func (s *Service) List(ctx context.Context, familyID string) ([]RegisteredEvent,
 	for rows.Next() {
 		var re RegisteredEvent
 		if err := rows.Scan(&re.RegistrationID, &re.EventID, &re.EventName, &re.City,
-			&re.StartDate, &re.Status, &re.ExpiresAt, &re.EventStatus, &re.Total); err != nil {
+			&re.StartDate, &re.Status, &re.ExpiresAt, &re.EventStatus, &re.Total, &re.CouponCode); err != nil {
 			return nil, err
 		}
 		re.Entries = []EntryBrief{}
@@ -119,7 +125,7 @@ func (s *Service) List(ctx context.Context, familyID string) ([]RegisteredEvent,
 
 	// Attach entries in a second query to avoid N+1 while keeping the code clear.
 	entryRows, err := s.pool.Query(ctx, `
-		SELECT en.registration_id, en.id, p.name, c.name, en.entry_code,
+		SELECT en.registration_id, en.id, en.person_id, en.event_category_id, p.name, c.name, en.entry_code,
 		       COALESCE(en.note,''), COALESCE(en.event_photo_url,'')
 		FROM entries en
 		JOIN registrations r ON r.id = en.registration_id
@@ -134,7 +140,7 @@ func (s *Service) List(ctx context.Context, familyID string) ([]RegisteredEvent,
 	for entryRows.Next() {
 		var regID string
 		var eb EntryBrief
-		if err := entryRows.Scan(&regID, &eb.EntryID, &eb.PersonName, &eb.CategoryName,
+		if err := entryRows.Scan(&regID, &eb.EntryID, &eb.PersonID, &eb.EventCategoryID, &eb.PersonName, &eb.CategoryName,
 			&eb.EntryCode, &eb.Note, &eb.PhotoURL); err != nil {
 			return nil, err
 		}

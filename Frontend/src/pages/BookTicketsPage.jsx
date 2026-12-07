@@ -26,6 +26,12 @@ import { ticketsApi } from "../api/endpoints";
 //
 // The plan is re-fetched on a timer so a buyer staring at the screen sees other
 // people's seats grey out live.
+//
+// Going back (gap analysis #3) never throws away what the server holds:
+// Review → Seats keeps the hold (an unchanged selection continues without a
+// new claim; a changed one is held first, then the old group is released), and
+// Pay → Review keeps the booking and its open payment order. Back is hidden
+// while a gateway payment is being verified.
 // =============================================================================
 
 // Seats are drawn at their stored canvas coordinates; posX/posY are centres.
@@ -190,11 +196,22 @@ export default function BookTicketsPage() {
       try { await reviewOnly(); } catch (e) { setError(e.message); } finally { setBusy(false); }
       return;
     }
+    // Back from Review with the same seats: the hold is still ours.
+    const heldIds = new Set((hold?.seats || []).map((s) => s.seatId));
+    if (hold && heldIds.size === picked.size && [...picked].every((id) => heldIds.has(id))) {
+      setStep(1);
+      setBusy(false);
+      return;
+    }
     try {
+      const previous = hold;
       const h = await ticketsApi.hold(eventId, [...picked]);
       setHold(h);
       setQuote({ seats: h.seats, totals: h.totals });
       setStep(1);
+      // The new hold took over any seat it shares with the old group, so this
+      // frees only the seats the buyer dropped (best-effort; holds also lapse).
+      if (previous) await ticketsApi.release(previous.holdGroupId, eventId).catch(() => {});
       await load(true);
     } catch (e) {
       // 409 means we lost the race — expected, not exceptional. Refresh so the
@@ -255,6 +272,12 @@ export default function BookTicketsPage() {
     setBusy(true);
     setError("");
     try {
+      // Back from Pay: reuse the booking; pay() hands back its open order.
+      if (booking) {
+        setStep(2);
+        setIntent(await ticketsApi.pay(booking.id));
+        return;
+      }
       const b = await ticketsApi.createBooking(hold.holdGroupId, coupon);
       setBooking(b);
       setStep(2);
@@ -320,8 +343,17 @@ export default function BookTicketsPage() {
   const urgent = remaining > 0 && remaining < 2 * 60 * 1000;
   const totals = quote?.totals;
 
+  const verifying = busy || Boolean(checkout?.awaitingVerification);
+
   return (
     <>
+      {!verifying && step !== 2 && (
+        <div className="mb" style={{ fontSize: ".85rem" }}>
+          <a style={{ color: "var(--purple)", cursor: "pointer" }} onClick={() => navigate(`/events/${eventId}`)}>
+            ← Back to the event
+          </a>
+        </div>
+      )}
       <div className="spread row" style={{ marginBottom: 14 }}>
         <div>
           <h1 style={{ fontSize: "1.5rem", color: "var(--ink)" }}>{map.eventName}</h1>
@@ -475,14 +507,22 @@ export default function BookTicketsPage() {
               </div>
             ))}
 
-            <div className="row mt" style={{ gap: 8 }}>
-              <div className="f" style={{ flex: 1 }}>
-                <input placeholder=" " value={coupon}
-                       onChange={(e) => setCoupon(e.target.value.toUpperCase())} />
-                <label>Coupon code</label>
+            {booking ? (
+              // The booking fixed its price when it was created; changing the
+              // coupon now would need a new booking (release and start over).
+              <p className="muted mt" style={{ fontSize: ".8rem" }}>
+                Booking {booking.reference} is ready for payment at this price.
+              </p>
+            ) : (
+              <div className="row mt" style={{ gap: 8 }}>
+                <div className="f" style={{ flex: 1 }}>
+                  <input placeholder=" " value={coupon}
+                         onChange={(e) => setCoupon(e.target.value.toUpperCase())} />
+                  <label>Coupon code</label>
+                </div>
+                <Button variant="o" onClick={applyCoupon} disabled={busy}>Apply</Button>
               </div>
-              <Button variant="o" onClick={applyCoupon} disabled={busy}>Apply</Button>
-            </div>
+            )}
 
             <div className="bkline mt">
               <span className="muted">Subtotal</span><span>{money(totals.subtotal)}</span>
@@ -500,8 +540,13 @@ export default function BookTicketsPage() {
             {hold ? (
               <>
                 <Button block className="mt" onClick={startCheckout} disabled={busy}>
-                  {busy ? "Preparing payment…" : `Pay ${money(totals.total)}`}
+                  {busy ? "Preparing payment…" : `Pay ${money(booking?.total ?? totals.total)}`}
                 </Button>
+                {!booking && (
+                  <Button variant="o" block className="mt" onClick={() => setStep(0)} disabled={busy}>
+                    ← Back to seats (keeps your hold)
+                  </Button>
+                )}
                 <Button variant="o" block className="mt" onClick={giveUp} disabled={busy}>
                   Release seats and start over
                 </Button>
@@ -543,6 +588,11 @@ export default function BookTicketsPage() {
               catch (e) { setError(e.message); } finally { setBusy(false); }
             }}
             onPay={settle} />
+          {!verifying && (
+            <Button variant="o" block className="mt" onClick={() => { setError(""); setStep(1); }}>
+              ← Back to review (keeps this booking)
+            </Button>
+          )}
         </Panel>
       )}
 
