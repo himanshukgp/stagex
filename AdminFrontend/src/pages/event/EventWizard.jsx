@@ -24,7 +24,9 @@ export default function EventWizard({ editing, onClose, onDone }) {
   const [judges, setJudges] = useState([]);
   const [refCats, setRefCats] = useState([]);
   const [refBands, setRefBands] = useState([]);
-  const [originalEcIds, setOriginalEcIds] = useState([]);
+  // Saved age groups as loaded, keyed by ecId, to detect edited rows.
+  const [originalCats, setOriginalCats] = useState({});
+  const originalEcIds = Object.keys(originalCats);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
 
@@ -50,7 +52,7 @@ export default function EventWizard({ editing, onClose, onDone }) {
           ecId: c.id, categoryId: c.categoryId, ageBandId: c.ageBandId,
           participationType: c.participationType, fee: c.fee,
         }));
-        setOriginalEcIds(rows.map((r) => r.ecId));
+        setOriginalCats(Object.fromEntries(rows.map((r) => [r.ecId, r])));
         setForm((f) => ({ ...f, categories: rows }));
       }).catch(() => {});
     }
@@ -114,11 +116,20 @@ export default function EventWizard({ editing, onClose, onDone }) {
       if (isEdit) await eventApi.events.update(id, payload);
       else id = (await eventApi.events.create(payload)).id;
 
-      // Reconcile age groups: add new rows, delete removed ones.
+      // Reconcile age groups: delete removed rows, SAVE EDITED ROWS (type or
+      // fee; these were silently dropped before: gap #2, A3), add new rows.
       const rows = form.categories.filter((r) => r.categoryId && r.ageBandId);
       const currentEcIds = rows.filter((r) => r.ecId).map((r) => r.ecId);
       for (const ecId of originalEcIds.filter((x) => !currentEcIds.includes(x))) {
         await eventApi.eventCategories.remove(ecId);
+      }
+      for (const r of rows.filter((r) => r.ecId)) {
+        const was = originalCats[r.ecId];
+        if (was && (was.participationType !== r.participationType || Number(was.fee) !== Number(r.fee))) {
+          await eventApi.eventCategories.update(r.ecId, {
+            participationType: r.participationType || "solo", fee: Number(r.fee) || 0,
+          });
+        }
       }
       for (const r of rows.filter((r) => !r.ecId)) {
         await eventApi.eventCategories.add(id, {
@@ -258,11 +269,16 @@ export default function EventWizard({ editing, onClose, onDone }) {
           {form.categories.map((c, i) => (
             <div className="row" key={i} style={{ gap: 8, marginBottom: 8, alignItems: "flex-start" }}>
               <div style={{ flex: 2 }}>
+                {/* A saved group's category and age band are its identity
+                    (entries point at it); only type and fee are editable.
+                    Remove it and add a new one to change those. */}
                 <Field as="select" label="Category" value={c.categoryId} onChange={(v) => setCat(i, "categoryId", v)}
+                  disabled={!!c.ecId} title={c.ecId ? "Saved group: remove and re-add to change" : undefined}
                   options={refCats.map((x) => ({ value: x.id, label: x.label }))} />
               </div>
               <div style={{ flex: 2 }}>
                 <Field as="select" label="Age group" value={c.ageBandId} onChange={(v) => setCat(i, "ageBandId", v)}
+                  disabled={!!c.ecId} title={c.ecId ? "Saved group: remove and re-add to change" : undefined}
                   options={refBands.map((x) => ({ value: x.id, label: x.label }))} />
               </div>
               <div style={{ width: 108 }}>

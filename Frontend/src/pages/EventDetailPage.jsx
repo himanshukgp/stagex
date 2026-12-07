@@ -522,7 +522,10 @@ function EventAbout({ event }) {
           {event.categories?.length ? (
             event.categories.map((c) => (
               <div className="row spread" key={c.id} style={{ padding: "6px 0", borderBottom: "1px solid var(--line)" }}>
-                <span>{c.categoryName} <span className="muted">· {c.ageBandLabel}</span></span>
+                <span>
+                  {c.categoryName} <span className="muted">· {c.ageBandLabel}</span>{" "}
+                  <Badge tone="purple">{c.participationType || "solo"}</Badge>
+                </span>
                 <b>₹{c.fee}</b>
               </div>
             ))

@@ -123,6 +123,9 @@ export const eventApi = {
   eventCategories: {
     list: (eventId) => request(`/admin/event/events/${eventId}/categories`),
     add: (eventId, body) => request(`/admin/event/events/${eventId}/categories`, { method: "POST", body }),
+    // Change type and/or fee. The type is locked once anyone has entered
+    // (409 category_in_use); a new fee prices future registrations only.
+    update: (ecId, body) => request(`/admin/event/categories/${ecId}`, { method: "PATCH", body }),
     remove: (ecId) => request(`/admin/event/categories/${ecId}`, { method: "DELETE" }),
   },
   ref: {
