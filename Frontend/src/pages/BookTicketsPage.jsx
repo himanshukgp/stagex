@@ -620,7 +620,8 @@ export default function BookTicketsPage() {
           <p style={{ fontSize: ".88rem" }}>
             Your payment went through, but the seats were released before it
             completed and someone else took them. The booking has been cancelled
-            and the full amount is logged for an <b>offline refund</b> by our team.
+            and the <b>full amount will be refunded</b> to your original payment
+            method after verification; you will be notified when it is initiated.
           </p>
           <Button block className="mt" onClick={() => navigate("/my/bookings")}>
             See the cancelled booking

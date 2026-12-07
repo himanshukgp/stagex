@@ -219,11 +219,52 @@ End-to-end, both binaries, fresh DB `ckpt3_ref` (scratchpad `ckpt3/e2e_refunds.s
 Outstanding, in order:
 
 1. **Browser walkthrough** of the slice 3–6 screens (participant: My Events statuses, resume, discard, cancel, Back links on registration and booking; admin: Venue tab, wizard type/fee edit, Refunds & Exceptions). Owner: engineering (next session). Needs the stack running (Colima) or both Vite dev servers against the test binaries.
-2. **Merchant policy decision**: cancellation cut-off, refund amount (full, partial or fee-deducted), refund timeline, and who processes refunds. Owner: business owner / Operations. The provisional rules above apply until then; they are also input to the checkpoint 4 Cancellation and Refunds page.
+2. **Apply the client-supplied Cancellation & Refund Policy** (local source: `~/Downloads/IIG StageX .pdf`, sections 2–10, reviewed 2026-12-07). The current event-day cutoff is provisional and conflicts with the supplied policy. For registrations and seat bookings, measure 48 hours from successful payment to original request submission, including support requests reviewed later. Eligible verified payments receive a full refund through the original payment method, with notification on initiation. The policy gives no fixed bank settlement time. Cover the window boundary, delayed review, organizer cancellation (full refund), rescheduling notices/options, and separate review of failed, duplicate or unauthorized transactions. Preserve the policy applicable at payment. Align both purchase flows, Ops, tests and the checkpoint 4 public policy page. Use the support intake details in section 4 and the entity/contact details in section 10 (info@iigstagex.ai, +91 9090030088). Owner: engineering for implementation and evidence, merchant/Ops for publication sign-off and operational ownership. The PDF names iigstagex.ai while checkpoint 5 names stagex.ai. Confirm the intended public domain with the owner before deployment.
 3. **Catalogue decision**: solo-only launch, or define duet/group (slice 5). Owner: business owner.
 4. Pre-existing, not addressed here: 6 npm audit findings in the AdminFrontend lockfile; `AdminBackend/scripts` PowerShell smoke scripts (checkpoint 4); event start dates are compared at UTC midnight, the same as ticket cancellation (an IST cut-off would be 05:30 IST); flag with the policy decision.
 
 Checkpoint 2 remains open (merchant Test Mode evidence for both purchases; owner: merchant account holder).
+
+#### Item 2 record: client Cancellation & Refund Policy applied (2026-12-07)
+
+**Status: implemented and verified against the PDF; publication sign-off, effective date and public domain remain with their owners.** The PDF itself is client material and is not committed. Item 1 (browser walkthrough) follows below.
+
+What changed, by policy section:
+
+| PDF | Implementation |
+|---|---|
+| §2, §3: 48 hours from the date and time of successful payment | Pure rule in `refundpolicy` (Backend and an identical AdminBackend copy): deadline = payment + window, **inclusive**; the event date is no longer an input. Registrations and bookings both use it. Family self-service only inside the window, judged on the **database clock** (`now()` read with the row), which also stamped the payment time. |
+| §4: request via support; eligibility on original submission, not review | Ops "Record a cancellation request" (`/ops/refunds`), for a registration (id) or seat booking (id or `SX-` reference): channel email/phone/other plus the **original submission time** (IST), `POST …/cancel/preview` shows the server's decision without writing, then `POST …/cancel`. Rejects a request time in the future or before payment. The intake checklist is shown in the dialog. |
+| §5: initiated through the original payment method, notified on initiation, no fixed settlement time | All "processed offline / not returned to your payment method" wording replaced (My Events, My Bookings, booking refund message, late-capture notice, Ops screens). Ops records "Refund initiated" with the Razorpay refund id; the family's page then reads "initiated to your original payment method … your bank or payment provider decides when it arrives". Notification is the in-app status only (see open items). |
+| §6: failed/duplicate/unauthorised payments outside the 48-hour rule | Unchanged `payment_exceptions` queue, now captioned with §6. Unauthorised transactions on a valid purchase use basis `statutory`. |
+| §7: cancellation by IIG StageX gives a full refund | Basis `organizer_cancellation`: always a full refund. |
+| §2/§8 "except where required by law" | Basis `statutory`: full refund, the legal ground required in the note. |
+| §9: terms in force at payment apply | Migration `013_refund_policy`: `refund_policies` (seeded `iig-2026-12-07`, 48h, effective 2026-12-07 00:00 IST), and triggers stamp version + window on the row when it becomes paid/confirmed (every payment path). Legacy purchases keep NULL terms: self-service refuses ("contact support"), and an Ops customer request returns `409 policy_review` (organizer or statutory bases still work). |
+| §10 and §4 contact details | Public page `/policies/cancellation-refunds` (PDF text verbatim, plus a short summary); footer link and support email/phone on every page; the 48-hour terms and policy link shown above every paying control on both checkouts (`PaymentActions`). |
+
+Every decision is recorded on the purchase: `refund_requested_at`, `refund_request_channel` (self_service/email/phone/other/organizer/statutory), `refund_basis`, `refund_decision` (explanation), and for bookings `cancelled_by_admin` (staff-only; the buyer API never returns an admin email: checked).
+
+| Run | Result |
+|---|---|
+| `go -C Backend test -count=1 ./internal/refundpolicy` (and the AdminBackend copy) | pass: 1s, **exactly 48h (refund)**, **48h + 1s (none)**, 5 days; organizer/statutory after the window; request before payment; unknown basis; legacy → review; review time irrelevant; self-service message |
+| `go -C Backend test -count=1 ./internal/tickets ./internal/registrations` | pass, incl. `TestOldEventDayCutoffNoLongerDecides`: paid 1h ago for an event **today** → allowed (old rule refused); paid 5 days ago for an event **next month** → refused (old rule allowed) |
+| New DB tests `cmd/server/refund_policy_test.go` (`STAGEX_TEST_POSTGRES_URL=…`): stamping on both purchase types; registration boundary 47:59:30 → 200 / 48:00:01 → 409 unchanged; booking boundary both ways (seat kept on refusal, released on cancel); old-cutoff wrong both ways for **registrations and bookings**; §9 terms kept after a fixture 24h policy is published; legacy → support | 6/6 PASS; `TestCancelRefusals` now refuses at 49h instead of on event day |
+| Full `go -C Backend test -p 1 -count=1 ./...` with DB; `go -C AdminBackend vet ./...` and `test ./...` (`TestDecideOpsCancel`: 16 cases) | pass |
+| `npm --prefix Frontend test` | 21/21 pass (refund wording, IST deadline, policy link on every paying path, none on free) |
+| `npm --prefix Frontend run build`, `npm --prefix AdminFrontend run build` | pass |
+| Scratchpad `ckpt3/e2e_policy.sh`, both real binaries, fresh DB, mock gateway, hall assigned by Ops | purchases stamped 5/5 and 2/2; family self-service after 48h → 409 for registration **and** booking with the event a month away; Ops preview at **paid + 48:00:00 → full refund ₹3**, at **paid + 48:00:01 → no refund**, preview writes nothing; **emailed at 47h, reviewed at 96h → full refund** (recorded requested = paid + 47h, channel email); phoned at 60h → cancelled, no refund, reason shown to family; organizer at 96h → full refund; validation 400s (future, before payment, no channel, statutory without ground), 409 repeat, 403 Event Admin, legacy → 409 `policy_review` / statutory 200; booking by `SX-` reference at 47h → full refund ₹2, seat B1 released (`available`, items `cancelled`), Ticket Sales shows it due; booking at 49h → no refund; unknown reference 404; paid just now for an event **today** → family cancel 200 full refund |
+| Scratchpad `ckpt3/verify_013.sh`: (a) empty DB 001→013; (b) 001→012 with legacy rows and a legacy confirmed booking, then 013 | (a) applies, one policy row. (b) registrations/entries/payments/bookings/capacity **identical before and after**; legacy paid rows get `paid_at` from their captured payment and **no** policy; legacy booking unstamped; status re-writes never stamp legacy rows; a new draft is unstamped until paid, then stamped 48h |
+
+Defect found and fixed during the e2e: the Ops booking cancel wrote the admin's email into `bookings.cancelled_by`, which migration 008 restricts to a role → HTTP 500. Now `cancelled_by='admin'` plus the staff-only `cancelled_by_admin`.
+
+Design reading to confirm with the merchant: §4 says requests are made by contacting support; the app also lets a family cancel by itself inside the window (an in-app request, recorded with channel `self_service` and the same 48-hour rule). Pre-existing item 4's UTC-midnight remark no longer applies to cancellation (the event date is not used); it still applies to when seat sales close.
+
+Open, with owners:
+- **Publication sign-off** of the public page and checkout wording, and the **effective date** (the PDF has none; `013` and the page use 2026-12-07): merchant/Ops.
+- **Public domain**: the PDF and page say iigstagex.ai, checkpoint 5 says stagex.ai: owner, before deployment.
+- **Notification on initiation** (§5) is in-app status only; there is no email/SMS notifier yet: engineering, after the owner names the channel.
+- **Rescheduling** (§7 "applicable refund options"): the options are not defined; Ops can use the organizer basis meanwhile: business owner.
+- Catalogue scope (item 3): business owner. Merchant sandbox access (checkpoint 2): merchant account holder.
 
 ## Checkpoint 4 — Finish account flows and the Razorpay review pages
 

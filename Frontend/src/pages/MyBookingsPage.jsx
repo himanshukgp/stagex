@@ -1,7 +1,8 @@
 import { useEffect, useState } from "react";
-import { useNavigate } from "react-router-dom";
+import { Link, useNavigate } from "react-router-dom";
 import { Badge, Button, Empty, Panel, Spinner } from "../components";
 import { myApi, ticketsApi } from "../api/endpoints";
+import { refundWindowText, REFUND_POLICY_PATH } from "../utils/registrationStatus";
 
 // =============================================================================
 // My Bookings — the buyer's ticket history and the cancellation flow.
@@ -12,11 +13,12 @@ import { myApi, ticketsApi } from "../api/endpoints";
 //
 // Two rules are surfaced rather than hidden:
 //
-//   * cancellation closes once the event starts. The server decides
-//     (`canCancel` / `cannotCancelWhy`) and this page only renders that
-//     decision, so the button state can never disagree with the API.
-//   * refunds are handled OFFLINE. Nothing here promises an automatic reversal;
-//     the amount owed is shown with its settlement state.
+//   * self-service cancellation is open for 48 hours from successful payment
+//     (the client's Cancellation & Refund Policy), for a full refund; after
+//     that the buyer contacts support. The server decides (`canCancel` /
+//     `cannotCancelWhy` / `refundDeadline`) and this page only renders it.
+//   * refunds are initiated by the team through the original payment method
+//     after verification (policy §5); no settlement time is promised.
 // =============================================================================
 
 const money = (n) => "₹" + Number(n || 0).toLocaleString("en-IN", { maximumFractionDigits: 0 });
@@ -39,8 +41,8 @@ const STATUS = {
 };
 
 const REFUND = {
-  pending_offline: { tone: "pending", label: "refund pending (offline)" },
-  completed: { tone: "open", label: "refund paid" },
+  pending_offline: { tone: "pending", label: "refund approved" },
+  completed: { tone: "open", label: "refund initiated" },
 };
 
 export default function MyBookingsPage() {
@@ -154,9 +156,10 @@ export default function MyBookingsPage() {
             {cancelling.seatCount} seat{cancelling.seatCount === 1 ? "" : "s"} for{" "}
             <b>{cancelling.eventName}</b> · {money(cancelling.total)} paid.
             <br />
-            Your seats go back on sale immediately. Any refund is processed{" "}
-            <b>offline by our team</b> — it is not returned automatically to your
-            payment method.
+            Your seats go back on sale immediately. Within 48 hours of payment you
+            receive a <b>full refund</b>, initiated to your original payment method
+            after verification; you are notified when it is initiated.{" "}
+            <Link to={REFUND_POLICY_PATH}>Policy</Link>
           </p>
 
           <div className="f">
@@ -271,8 +274,8 @@ function BookingCard({ b, onCancel, navigate }) {
               <br />
               Refund of <b>{money(b.refundAmount)}</b>{" "}
               {b.refundStatus === "completed"
-                ? "has been paid out."
-                : "is being processed offline by our team."}
+                ? "has been initiated to your original payment method. Your bank or payment provider decides when it arrives."
+                : "is approved and will be initiated to your original payment method after verification."}
               {b.refundNote ? <><br />Reference: {b.refundNote}</> : null}
             </>
           )}
@@ -282,14 +285,20 @@ function BookingCard({ b, onCancel, navigate }) {
       {b.status === "confirmed" && (
         <div className="row mt" style={{ gap: 8 }}>
           {b.canCancel ? (
-            <Button variant="o" size="sm" onClick={() => onCancel(b)}>
-              Cancel booking
-            </Button>
+            <>
+              <Button variant="o" size="sm" onClick={() => onCancel(b)}>
+                Cancel booking
+              </Button>
+              <span className="muted" style={{ fontSize: ".76rem" }}>
+                {refundWindowText(b.refundDeadline)}
+              </span>
+            </>
           ) : (
             // The server's own explanation, so the buyer is never left guessing
             // why the button is gone.
             <span className="muted" style={{ fontSize: ".76rem" }}>
-              {b.cannotCancelWhy}
+              {b.cannotCancelWhy}.{" "}
+              <Link to={REFUND_POLICY_PATH}>Cancellation &amp; Refund Policy</Link>
             </span>
           )}
         </div>

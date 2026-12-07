@@ -9,6 +9,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/iig/stagex/backend/internal/platform/httpx"
+	"github.com/iig/stagex/backend/internal/refundpolicy"
 )
 
 // Repository resolves entry contexts and persists registration drafts.
@@ -25,9 +26,10 @@ type Repository interface {
 	// Discard abandons the family's unpaid draft. Idempotent; 404 for a
 	// registration that is not this family's, 409 for one that is not a draft.
 	Discard(ctx context.Context, familyID, regID string) (string, error)
-	// Cancel cancels the family's PAID registration if CanCancel allows it at
-	// now (judged under the event lock and the row lock), releases its places
-	// once and records the refund owed. 404 for another family's registration.
+	// Cancel cancels the family's PAID registration if CanCancel allows it
+	// (judged under the event lock and the row lock, at the database clock),
+	// releases its places once and records the refund owed and the policy
+	// decision. 404 for another family's registration.
 	Cancel(ctx context.Context, familyID, regID string, req CancelRequest, now time.Time) (*Cancellation, error)
 }
 
@@ -115,7 +117,7 @@ func (r *pgRepository) Discard(ctx context.Context, familyID, regID string) (str
 	return status, err
 }
 
-func (r *pgRepository) Cancel(ctx context.Context, familyID, regID string, req CancelRequest, now time.Time) (*Cancellation, error) {
+func (r *pgRepository) Cancel(ctx context.Context, familyID, regID string, req CancelRequest, _ time.Time) (*Cancellation, error) {
 	var eventID string
 	err := r.pool.QueryRow(ctx, `SELECT event_id FROM registrations WHERE id=$1 AND family_id=$2`, regID, familyID).Scan(&eventID)
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -132,13 +134,30 @@ func (r *pgRepository) Cancel(ctx context.Context, familyID, regID string, req C
 		if _, err := tx.Exec(ctx, `SELECT stagex_lock_event_capacity($1)`, eventID); err != nil {
 			return err
 		}
+		// The request is judged at the DATABASE clock, the same clock that
+		// stamped paid_at, so the 48-hour boundary cannot drift with the API
+		// host's clock.
 		var st CancelState
-		if err := tx.QueryRow(ctx, `SELECT r.status, e.start_date FROM registrations r JOIN events e ON e.id = r.event_id
-			WHERE r.id=$1 FOR UPDATE OF r`, regID).Scan(&st.Status, &st.EventStart); err != nil {
+		var version *string
+		var window *int
+		var dbNow time.Time
+		if err := tx.QueryRow(ctx, `SELECT status, paid_at, refund_policy, refund_window_hours, now()
+			FROM registrations WHERE id=$1 FOR UPDATE`, regID).Scan(&st.Status, &st.PaidAt, &version, &window, &dbNow); err != nil {
 			return err
 		}
-		if ok, why := CanCancel(st, now, false); !ok {
+		if version != nil && window != nil {
+			st.Terms = refundpolicy.Terms{Version: *version, WindowHours: *window}
+		}
+		ok, _, why := CanCancel(st, dbNow)
+		if !ok {
 			return httpx.NewError(409, "cannot_cancel", why)
+		}
+		decision, err := refundpolicy.Decide(refundpolicy.Request{Terms: st.Terms, PaidAt: *st.PaidAt,
+			RequestedAt: dbNow, Basis: refundpolicy.BasisCustomerRequest})
+		if err != nil || !decision.Refundable {
+			// CanCancel admitted it, so this cannot happen; refuse rather than
+			// cancel a place without the refund the family was promised.
+			return httpx.NewError(409, "cannot_cancel", "the refund window has closed; please contact support")
 		}
 		var captured float64
 		if err := tx.QueryRow(ctx, `SELECT COALESCE(sum(amount),0) FROM payments WHERE registration_id=$1 AND status='success'`,
@@ -146,14 +165,17 @@ func (r *pgRepository) Cancel(ctx context.Context, familyID, regID string, req C
 			return err
 		}
 		out.RefundStatus, out.RefundAmount = RefundFor(captured)
+		out.Decision = decision.Explanation
 		if err := tx.QueryRow(ctx, `
 			UPDATE registrations SET status='cancelled', cancelled_at=now(), cancelled_by='family',
-			       cancel_reason=$2, cancel_note=$3, refund_status=$4, refund_amount=$5, updated_at=now()
+			       cancel_reason=$2, cancel_note=$3, refund_status=$4, refund_amount=$5,
+			       refund_requested_at=now(), refund_request_channel='self_service',
+			       refund_basis='customer_request', refund_decision=$6, updated_at=now()
 			WHERE id=$1 RETURNING status, cancelled_at`,
-			regID, req.Reason, req.Note, out.RefundStatus, out.RefundAmount).Scan(&out.Status, &out.CancelledAt); err != nil {
+			regID, req.Reason, req.Note, out.RefundStatus, out.RefundAmount, decision.Explanation).Scan(&out.Status, &out.CancelledAt); err != nil {
 			return err
 		}
-		_, err := tx.Exec(ctx, `UPDATE entries SET status='cancelled', updated_at=now() WHERE registration_id=$1 AND status='active'`, regID)
+		_, err = tx.Exec(ctx, `UPDATE entries SET status='cancelled', updated_at=now() WHERE registration_id=$1 AND status='active'`, regID)
 		return err
 	})
 	if err != nil {

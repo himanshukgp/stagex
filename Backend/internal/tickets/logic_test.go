@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/iig/stagex/backend/internal/platform/httpx"
+	"github.com/iig/stagex/backend/internal/refundpolicy"
 )
 
 // Unit tests for the booking rules: pricing, the seat-availability verdict that
@@ -471,55 +472,60 @@ func TestDecideConfirmFailureExpiresWhenOutOfTimeOrAttempts(t *testing.T) {
 // Cancellation
 // -----------------------------------------------------------------------------
 
-func TestCanCancelConfirmedBookingBeforeTheEvent(t *testing.T) {
-	ok, why := CanCancel(CancelCheck{
-		Status: StatusConfirmed, EventStart: now.Add(72 * time.Hour), Total: 1000,
-	}, now)
-	if !ok {
-		t.Fatalf("a paid booking three days out must be cancellable: %s", why)
+var policyTerms = refundpolicy.Terms{Version: "iig-2026-12-07", WindowHours: 48}
+
+// The client's policy: 48 hours from successful payment, inclusive.
+func TestCanCancelWithinFortyEightHoursOfPayment(t *testing.T) {
+	paid := now.Add(-47 * time.Hour)
+	if ok, why := CanCancel(CancelCheck{Status: StatusConfirmed, ConfirmedAt: &paid, Terms: policyTerms, Total: 1000}, now); !ok {
+		t.Fatalf("47 hours after payment must be cancellable: %s", why)
+	}
+	exact := now.Add(-48 * time.Hour)
+	if ok, why := CanCancel(CancelCheck{Status: StatusConfirmed, ConfirmedAt: &exact, Terms: policyTerms, Total: 1000}, now); !ok {
+		t.Fatalf("exactly 48 hours after payment must be cancellable: %s", why)
+	}
+	late := now.Add(-48*time.Hour - time.Second)
+	ok, why := CanCancel(CancelCheck{Status: StatusConfirmed, ConfirmedAt: &late, Terms: policyTerms, Total: 1000}, now)
+	if ok || !contains(why, "48-hour") {
+		t.Fatalf("one second past 48 hours must be refused, naming the window: %v %q", ok, why)
 	}
 }
 
-func TestCanCancelRefusedOnceTheEventStarts(t *testing.T) {
-	// The requirement: once the event starts, cancellation is closed.
-	started := CancelCheck{Status: StatusConfirmed, EventStart: now.Add(-time.Hour), Total: 1000}
-	ok, why := CanCancel(started, now)
-	if ok {
-		t.Fatal("a started event must not be cancellable")
+// Cases where the old "closes at the start of the event day" rule gave the
+// wrong answer. The event date is no longer an input at all.
+func TestOldEventDayCutoffNoLongerDecides(t *testing.T) {
+	// Paid an hour ago for an event that starts today: the old rule refused;
+	// the policy refunds in full.
+	paidAnHourAgo := now.Add(-time.Hour)
+	if ok, why := CanCancel(CancelCheck{Status: StatusConfirmed, ConfirmedAt: &paidAnHourAgo, Terms: policyTerms}, now); !ok {
+		t.Errorf("an hour after payment must be cancellable even on event day: %s", why)
 	}
-	if !contains(why, "started") {
-		t.Errorf("reason %q should say the event has started", why)
-	}
-
-	// An event dated today counts as under way — the conservative reading, so
-	// nobody argues about showtime.
-	today := CancelCheck{Status: StatusConfirmed, EventStart: now, Total: 1000}
-	if ok, _ := CanCancel(today, now); ok {
-		t.Error("an event dated today must not be cancellable")
+	// Paid five days ago for an event next month: the old rule allowed it;
+	// the policy's window closed three days ago.
+	paidFiveDaysAgo := now.Add(-120 * time.Hour)
+	if ok, _ := CanCancel(CancelCheck{Status: StatusConfirmed, ConfirmedAt: &paidFiveDaysAgo, Terms: policyTerms}, now); ok {
+		t.Error("five days after payment must be refused even a month before the event")
 	}
 }
 
-func TestCanCancelAllowsRightUpToMidnightBefore(t *testing.T) {
-	eventDay := time.Date(2026, 3, 11, 0, 0, 0, 0, time.UTC)
-	c := CancelCheck{Status: StatusConfirmed, EventStart: eventDay, Total: 500}
-
-	justBefore := eventDay.Add(-time.Second)
-	if ok, why := CanCancel(c, justBefore); !ok {
-		t.Errorf("one second before the event day must still allow cancelling: %s", why)
+func TestCanCancelSendsLegacyBookingsToSupport(t *testing.T) {
+	paid := now.Add(-time.Hour)
+	if ok, why := CanCancel(CancelCheck{Status: StatusConfirmed, ConfirmedAt: &paid}, now); ok || !contains(why, "support") {
+		t.Errorf("a booking paid before the policy took effect must go to support: %v %q", ok, why)
 	}
-	if ok, _ := CanCancel(c, eventDay); ok {
-		t.Error("at midnight on the event day cancelling must be closed")
+	if ok, _ := CanCancel(CancelCheck{Status: StatusConfirmed, Terms: policyTerms}, now); ok {
+		t.Error("a confirmed booking with no payment time must go to support")
 	}
 }
 
 func TestCanCancelRejectsNonCancellableStates(t *testing.T) {
-	future := now.Add(72 * time.Hour)
+	paid := now.Add(-time.Hour)
 	cases := []string{
 		StatusCancelled, StatusExpired, StatusPendingPayment, StatusPaymentProcessing,
 	}
 	for _, status := range cases {
 		t.Run(status, func(t *testing.T) {
-			ok, why := CanCancel(CancelCheck{Status: status, EventStart: future}, now)
+			ok, why := CanCancel(CancelCheck{Status: status, ConfirmedAt: &paid, Terms: policyTerms}, now)
 			if ok {
 				t.Errorf("status %q must not be cancellable", status)
 			}
@@ -598,9 +604,13 @@ func TestPlanRefundForAPaidBooking(t *testing.T) {
 	if p.Amount != 4950 {
 		t.Errorf("Amount = %v, want 4950", p.Amount)
 	}
-	// The buyer must be told up front that this is not an automatic reversal.
-	if !contains(p.Message, "offline") {
-		t.Errorf("message %q should say the refund is handled offline", p.Message)
+	// Client policy §2 and §5: verified first, initiated through the original
+	// payment method, the buyer notified on initiation. It is still not an
+	// automatic reversal: the team initiates it.
+	for _, want := range []string{"verify", "original payment method", "notified"} {
+		if !contains(p.Message, want) {
+			t.Errorf("message %q should mention %q", p.Message, want)
+		}
 	}
 }
 

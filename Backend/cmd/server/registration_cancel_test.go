@@ -12,7 +12,7 @@ import (
 func (h *checkoutHarness) paidRegistration() (regID, orderID string) {
 	h.t.Helper()
 	regID, orderID = h.newRegistration()
-	if res := h.verifyRegistration(regID, orderID, "pay_f1", 200); res["status"] != "paid" {
+	if res := h.verifyRegistration(regID, orderID, payFor(orderID), 200); res["status"] != "paid" {
 		h.t.Fatal(res)
 	}
 	return regID, orderID
@@ -108,8 +108,9 @@ func TestCancelRefusals(t *testing.T) {
 	h.cancelReg(h.token, regID, fields{"reason": "other"}, 400)
 	h.cancelReg(h.token, "not-a-uuid", planChange, 404)
 
-	// On the event's first day the cut-off has passed.
-	h.exec(`UPDATE events SET start_date=current_date WHERE id=$1`, h.event)
+	// Past the 48-hour refund window (client policy) the family is sent to
+	// support. The window boundary itself is covered in refund_policy_test.go.
+	h.exec(`UPDATE registrations SET paid_at = now() - interval '49 hours' WHERE id=$1`, regID)
 	if res := h.cancelReg(h.token, regID, planChange, 409); res["code"] != "cannot_cancel" {
 		t.Fatal(res)
 	}
@@ -117,7 +118,6 @@ func TestCancelRefusals(t *testing.T) {
 	if row["canCancel"] != false || row["cannotCancelWhy"] == "" {
 		t.Fatalf("My Events must say why: %v", row)
 	}
-	h.exec(`UPDATE events SET start_date=current_date+10 WHERE id=$1`, h.event)
 
 	// An unpaid draft is discarded, not cancelled.
 	h.exec(`UPDATE people SET dob=current_date-interval '10 years' WHERE id=$1`, h.rivalP)

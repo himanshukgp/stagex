@@ -245,10 +245,19 @@ seats are gone, `DecideConfirm` **cancels with an offline refund rather than
 double-selling**. See the decision table in
 [tickets/logic.go](Backend/internal/tickets/logic.go).
 
-- **Refunds are offline only.** Cancelling files a `pending_offline` work item;
-  Ops marks it paid at `/ops/ticket-sales`. Nothing reverses money automatically.
-- **Cancellation closes at the start of the event's first day.** The server
-  decides (`canCancel` / `cannotCancelWhy`); the client only renders that.
+- **Refunds are initiated by hand.** Cancelling files a `pending_offline` work
+  item; Ops initiates the refund to the original payment method and records it
+  at `/ops/ticket-sales` (bookings) or `/ops/refunds` (registrations). Nothing
+  reverses money automatically.
+- **Refund window: 48 hours from successful payment** (client Cancellation &
+  Refund Policy, migration `013_refund_policy`, packages `refundpolicy` in both
+  backends). The event date plays no part. Payment stamps the policy in force
+  (§9); unstamped legacy purchases go to Ops review. Family self-service works
+  only inside the window; later requests reach support and Ops records them at
+  `/ops/refunds` with the ORIGINAL submission time (§4), previews, then
+  confirms. Judged on the database clock. The server decides (`canCancel` /
+  `cannotCancelWhy` / `refundDeadline`); the client only renders that. Public
+  page: `/policies/cancellation-refunds` (verbatim client text).
 - **Bookings are never deleted.** `booking_items` snapshots section/row/price so
   history survives a seat-map redesign; cancelled items are marked, not removed.
 - Config: `SEAT_HOLD_TTL` (default 15m), `PAYMENT_GRACE` (default 5m).

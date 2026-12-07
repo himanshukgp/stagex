@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { describeRegistration, resumeDraft } from "../src/utils/registrationStatus.js";
+import { describeRegistration, resumeDraft, refundWindowText, REFUND_POLICY_PATH } from "../src/utils/registrationStatus.js";
 
 const base = { registrationId: "r1", eventId: "e1", total: 2, entries: [{ personId: "p1", eventCategoryId: "c1", personName: "A" }] };
 
@@ -39,11 +39,25 @@ test("cancellation is offered only when the server allows it, and the refund rea
   assert.equal(describeRegistration({ ...base, status: "pending", canCancel: true }).canCancel, false);
 
   const cancel = { cancelledBy: "family", reasonLabel: "Change of plan", refundAmount: 2 };
+  // Client policy §5: approved, then initiated to the original payment method.
   const owed = describeRegistration({ ...base, status: "cancelled", cancellation: { ...cancel, refundStatus: "pending_offline" } });
-  assert.match(owed.refund, /You cancelled \(Change of plan\)\. Refund of ₹2 is being processed/);
+  assert.match(owed.refund, /You cancelled \(Change of plan\)\. Full refund of ₹2 approved; it will be initiated to your original payment method/);
   const done = describeRegistration({ ...base, status: "cancelled", cancellation: { ...cancel, cancelledBy: "ops", refundStatus: "completed", refundRef: "rfnd_9" } });
-  assert.match(done.refund, /Cancelled by StageX.*₹2 refunded · ref rfnd_9/);
+  assert.match(done.refund, /Cancelled by StageX.*Refund of ₹2 initiated to your original payment method · ref rfnd_9/);
+  assert.doesNotMatch(done.refund, /offline|within \d+ days/);
+  // A support request decided outside the window says why there is no refund.
+  const lateRequest = describeRegistration({ ...base, status: "cancelled", cancellation: {
+    cancelledBy: "ops", reasonLabel: "Unable to attend", refundStatus: "not_applicable",
+    decision: "Requested 60h 00m after payment, after the 48-hour refund window." } });
+  assert.match(lateRequest.refund, /No refund: Requested 60h 00m after payment/);
   assert.equal(describeRegistration({ ...base, status: "paid" }).refund, "");
+});
+
+test("the refund deadline is stated in IST and only when the server gave one", () => {
+  // 2026-12-09T12:00:00Z is 17:30 IST.
+  assert.match(refundWindowText("2026-12-09T12:00:00Z"), /9 Dec.*05:30 pm IST \(48 hours from payment\)/i);
+  assert.equal(refundWindowText(undefined), "");
+  assert.equal(REFUND_POLICY_PATH, "/policies/cancellation-refunds");
 });
 
 test("resume resubmits exactly the listed selection and coupon", () => {

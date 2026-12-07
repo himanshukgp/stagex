@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/iig/stagex/backend/internal/platform/httpx"
+	"github.com/iig/stagex/backend/internal/refundpolicy"
 )
 
 // MaxSeatsPerBooking caps a single purchase. It exists to stop one family
@@ -405,15 +406,19 @@ func DecideConfirm(in ConfirmInput, now time.Time, grace time.Duration) ConfirmO
 // CancelCheck is the booking state cancellation is judged from.
 type CancelCheck struct {
 	Status string
-	// EventStart is the event's first day. Cancellation closes at the START of
-	// that day, so a buyer can cancel up to the night before but never on the
-	// day the event runs.
-	EventStart time.Time
-	Total      float64
+	// ConfirmedAt is the time of successful payment and Terms the refund
+	// policy stamped then (migration 013). The client's Cancellation & Refund
+	// Policy measures the refund window from payment, not from the event
+	// date: the old "closes at the start of the event day" rule is gone.
+	ConfirmedAt *time.Time
+	Terms       refundpolicy.Terms
+	Total       float64
 }
 
-// CanCancel reports whether a booking may still be cancelled, with the reason
-// when it may not.
+// CanCancel reports whether the family may cancel the booking by themselves
+// at now (inside the refund window, for a full refund), with the reason when
+// they may not. Outside the window they contact support and Ops decides on
+// the request's original submission time.
 func CanCancel(c CancelCheck, now time.Time) (bool, string) {
 	switch c.Status {
 	case StatusCancelled:
@@ -428,13 +433,15 @@ func CanCancel(c CancelCheck, now time.Time) (bool, string) {
 		return false, "this booking cannot be cancelled"
 	}
 
-	if !EventNotStarted(c.EventStart, now) {
-		return false, "the event has started — tickets can no longer be cancelled"
+	if c.ConfirmedAt == nil {
+		return false, "the payment time is not recorded; please contact support to cancel"
 	}
-	return true, ""
+	ok, _, why := refundpolicy.SelfService(c.Terms, *c.ConfirmedAt, now)
+	return ok, why
 }
 
 // EventNotStarted reports whether `now` is before the event's first day begins.
+// It gates SELLING seats (holds); it no longer decides cancellation.
 //
 // The comparison is against midnight at the START of EventStart's day: an event
 // dated today is already under way as far as cancellation is concerned, which
@@ -489,8 +496,9 @@ func PlanRefund(status string, total float64) RefundPlan {
 	return RefundPlan{
 		Status: RefundPendingOffline,
 		Amount: round2(total),
-		Message: "Your refund has been logged and will be processed offline by our team. " +
-			"Refunds are not returned automatically to your payment method.",
+		Message: "Your full refund has been requested within the 48-hour window. Our team will verify the " +
+			"transaction and initiate it through your original payment method; you will be notified when it is " +
+			"initiated. The time for it to reach your account depends on your bank or payment provider.",
 	}
 }
 

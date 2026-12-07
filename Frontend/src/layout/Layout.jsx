@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState } from "react";
-import { NavLink, useLocation, useNavigate } from "react-router-dom";
+import { Link, NavLink, useLocation, useNavigate } from "react-router-dom";
 import { useAuth } from "../context/AuthContext";
 import { initials } from "../components";
+import { REFUND_POLICY_PATH } from "../utils/registrationStatus";
 
 // Layout — the sticky StageX top bar plus the routed page content.
 //
@@ -121,6 +122,13 @@ export default function Layout({ children }) {
       <main className="wrap" style={{ padding: "24px 20px 60px" }}>
         {children}
       </main>
+
+      {/* The client's published policies, reachable from every screen. */}
+      <footer className="wrap muted" style={{ padding: "0 20px 32px", fontSize: ".78rem" }}>
+        <Link to={REFUND_POLICY_PATH}>Cancellation &amp; Refund Policy</Link>
+        {" · "}Support: <a href="mailto:info@iigstagex.ai">info@iigstagex.ai</a>
+        {" · "}<a href="tel:+919090030088">+91 90900 30088</a>
+      </footer>
     </>
   );
 }

@@ -283,10 +283,16 @@ paths:
       tags: [Registrations]
       security: [{ bearerAuth: [] }]
       summary: >
-        Cancel a PAID registration (all its entries). Allowed until the start of the
-        event's first day (provisional policy). Releases the places once and records
-        the refund owed (everything captured), settled offline by Ops. Works while
-        sales are closed.
+        Cancel a PAID registration (all its entries) under the client's Cancellation &
+        Refund Policy: self-service is open for 48 hours from successful payment
+        (inclusive, judged on the database clock) for a full refund, subject to
+        verification; the event date plays no part. Later requests go to support, where
+        Ops decides on the original submission time. Purchases paid before the policy
+        took effect (no stamped terms) always go to support. Releases the places once and
+        records the refund owed (everything captured), which Ops initiates through the
+        original payment method. Works while sales are closed. The same rule applies to
+        seat bookings (POST /api/my/bookings/{id}/cancel). GET /api/my/events and
+        /api/my/bookings report canCancel, cannotCancelWhy and refundDeadline.
       parameters:
         - { name: id, in: path, required: true, schema: { type: string } }
       requestBody:
@@ -300,10 +306,10 @@ paths:
                 reason: { type: string, description: "a code from /api/registrations/cancellation-reasons" }
                 note: { type: string, description: "required when reason is 'other'; max 500" }
       responses:
-        "200": { description: "{registrationId, status: cancelled, cancelledAt, refundStatus: pending_offline|not_applicable, refundAmount}" }
+        "200": { description: "{registrationId, status: cancelled, cancelledAt, refundStatus: pending_offline|not_applicable, refundAmount, decision}" }
         "400": { description: Missing or unknown reason }
         "404": { description: Not this family's registration }
-        "409": { description: "cannot_cancel — already cancelled, unpaid draft, or the event has started" }
+        "409": { description: "cannot_cancel — already cancelled, unpaid draft, past the 48-hour refund window, or paid before the policy (contact support)" }
   /api/registrations/cancellation-reasons:
     get:
       tags: [Registrations]

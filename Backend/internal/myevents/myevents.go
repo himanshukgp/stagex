@@ -12,6 +12,7 @@ import (
 
 	platauth "github.com/iig/stagex/backend/internal/platform/auth"
 	"github.com/iig/stagex/backend/internal/platform/httpx"
+	"github.com/iig/stagex/backend/internal/refundpolicy"
 	"github.com/iig/stagex/backend/internal/registrations"
 )
 
@@ -35,13 +36,17 @@ type RegisteredEvent struct {
 	CouponCode string `json:"couponCode,omitempty"`
 	// CanCancel / CannotCancelWhy are decided by the server
 	// (registrations.CanCancel); the client only renders them.
-	CanCancel       bool          `json:"canCancel"`
-	CannotCancelWhy string        `json:"cannotCancelWhy,omitempty"`
-	Cancellation    *Cancellation `json:"cancellation,omitempty"`
-	Entries         []EntryBrief  `json:"entries"`
-	Media           []MediaItem   `json:"media"`        // photos/videos from the Event Admin
-	Winners         []Winner      `json:"winners"`      // event-wide podium
-	Certificates    []CertItem    `json:"certificates"` // the family's own certificates
+	CanCancel       bool   `json:"canCancel"`
+	CannotCancelWhy string `json:"cannotCancelWhy,omitempty"`
+	// PaidAt and RefundDeadline: the 48-hour refund window stamped at payment
+	// (client policy), so the family sees until when they can cancel.
+	PaidAt         *time.Time    `json:"paidAt,omitempty"`
+	RefundDeadline *time.Time    `json:"refundDeadline,omitempty"`
+	Cancellation   *Cancellation `json:"cancellation,omitempty"`
+	Entries        []EntryBrief  `json:"entries"`
+	Media          []MediaItem   `json:"media"`        // photos/videos from the Event Admin
+	Winners        []Winner      `json:"winners"`      // event-wide podium
+	Certificates   []CertItem    `json:"certificates"` // the family's own certificates
 }
 
 // Cancellation is what the family sees of a cancelled registration: when,
@@ -56,6 +61,9 @@ type Cancellation struct {
 	RefundAmount float64    `json:"refundAmount"`
 	RefundRef    string     `json:"refundRef,omitempty"`
 	RefundedAt   *time.Time `json:"refundedAt,omitempty"`
+	// Basis and Decision: why a refund is or is not due (policy wording).
+	Basis    string `json:"basis,omitempty"`
+	Decision string `json:"decision,omitempty"`
 }
 
 // MediaItem is a photo/video the Event Admin uploaded for the event.
@@ -99,7 +107,6 @@ func NewService(pool *pgxpool.Pool) *Service { return &Service{pool: pool} }
 // List returns every registration for the family, newest first, each with its
 // entries attached.
 func (s *Service) List(ctx context.Context, familyID string) ([]RegisteredEvent, error) {
-	now := time.Now()
 	rows, err := s.pool.Query(ctx, `
 		SELECT r.id, e.id, e.name, e.city, e.start_date,
 		       CASE WHEN r.status IN ('pending','held')
@@ -108,7 +115,8 @@ func (s *Service) List(ctx context.Context, familyID string) ([]RegisteredEvent,
 		       CASE WHEN r.status IN ('pending','held') THEN r.expires_at END,
 		       e.status, r.total, COALESCE(r.coupon_code,''),
 		       r.status, r.cancelled_at, r.cancelled_by, r.cancel_reason,
-		       r.refund_status, r.refund_amount, r.refund_ref, r.refunded_at
+		       r.refund_status, r.refund_amount, r.refund_ref, r.refunded_at,
+		       r.refund_basis, r.refund_decision, r.paid_at, r.refund_policy, r.refund_window_hours, now()
 		FROM registrations r
 		JOIN events e ON e.id = r.event_id
 		WHERE r.family_id = $1 AND r.status <> 'discarded'
@@ -125,15 +133,27 @@ func (s *Service) List(ctx context.Context, familyID string) ([]RegisteredEvent,
 		var re RegisteredEvent
 		var rawStatus string
 		var c Cancellation
+		var version *string
+		var window *int
+		var dbNow time.Time
 		if err := rows.Scan(&re.RegistrationID, &re.EventID, &re.EventName, &re.City,
 			&re.StartDate, &re.Status, &re.ExpiresAt, &re.EventStatus, &re.Total, &re.CouponCode,
 			&rawStatus, &c.CancelledAt, &c.CancelledBy, &c.Reason,
-			&c.RefundStatus, &c.RefundAmount, &c.RefundRef, &c.RefundedAt); err != nil {
+			&c.RefundStatus, &c.RefundAmount, &c.RefundRef, &c.RefundedAt,
+			&c.Basis, &c.Decision, &re.PaidAt, &version, &window, &dbNow); err != nil {
 			return nil, err
 		}
-		ok, why := registrations.CanCancel(registrations.CancelState{Status: rawStatus, EventStart: re.StartDate}, now, false)
+		st := registrations.CancelState{Status: rawStatus, PaidAt: re.PaidAt}
+		if version != nil && window != nil {
+			st.Terms = refundpolicy.Terms{Version: *version, WindowHours: *window}
+		}
+		// Judged at the database clock, exactly as the cancel endpoint judges it.
+		ok, deadline, why := registrations.CanCancel(st, dbNow)
 		if re.Status == "paid" {
 			re.CanCancel, re.CannotCancelWhy = ok, why
+			if !deadline.IsZero() {
+				re.RefundDeadline = &deadline
+			}
 		}
 		if rawStatus == "cancelled" {
 			if c.CancelledBy != "family" && c.CancelledBy != "" {

@@ -9,6 +9,8 @@ import MyEventsPage from "./pages/MyEventsPage";
 import CertificatesPage from "./pages/CertificatesPage";
 import BookTicketsPage from "./pages/BookTicketsPage";
 import MyBookingsPage from "./pages/MyBookingsPage";
+import RefundPolicyPage from "./pages/RefundPolicyPage";
+import { REFUND_POLICY_PATH } from "./utils/registrationStatus";
 
 // RequireAuth guards the family-scoped screens: unauthenticated visitors are
 // bounced to the auth page.
@@ -27,6 +29,7 @@ export default function App() {
         <Route path="/auth" element={<AuthPage />} />
         <Route path="/discover" element={<DiscoverPage />} />
         <Route path="/events/:id" element={<EventDetailPage />} />
+        <Route path={REFUND_POLICY_PATH} element={<RefundPolicyPage />} />
         <Route
           path="/my/people"
           element={

@@ -7,31 +7,34 @@ import (
 	"time"
 
 	"github.com/iig/stagex/backend/internal/platform/httpx"
+	"github.com/iig/stagex/backend/internal/refundpolicy"
 )
 
 func TestCanCancel(t *testing.T) {
-	// Event dated 20 Jan; cancellation closes at the start of that day.
-	start := time.Date(2027, 1, 20, 0, 0, 0, 0, time.UTC)
-	before := time.Date(2027, 1, 19, 23, 59, 0, 0, time.UTC)
-	onTheDay := time.Date(2027, 1, 20, 9, 0, 0, 0, time.UTC)
+	// The window runs 48 hours from successful payment; the event date plays
+	// no part (client policy §2-§3).
+	terms := refundpolicy.Terms{Version: "iig-2026-12-07", WindowHours: 48}
+	paid := time.Date(2027, 1, 10, 18, 0, 0, 0, time.UTC)
 	cases := []struct {
 		name   string
 		status string
+		paidAt *time.Time
+		terms  refundpolicy.Terms
 		now    time.Time
-		byOps  bool
 		want   bool
 	}{
-		{"paid, night before", "paid", before, false, true},
-		{"paid, on the day (ineligible)", "paid", onTheDay, false, false},
-		{"paid, on the day, by Ops", "paid", onTheDay, true, true},
-		{"already cancelled (repeat)", "cancelled", before, false, false},
-		{"already cancelled, Ops repeat", "cancelled", before, true, false},
-		{"unpaid draft", "pending", before, false, false},
-		{"held draft", "held", before, false, false},
-		{"discarded", "discarded", before, false, false},
+		{"paid, 47h later", "paid", &paid, terms, paid.Add(47 * time.Hour), true},
+		{"paid, exactly 48h", "paid", &paid, terms, paid.Add(48 * time.Hour), true},
+		{"paid, 48h + 1s", "paid", &paid, terms, paid.Add(48*time.Hour + time.Second), false},
+		{"paid before the policy existed", "paid", &paid, refundpolicy.Terms{}, paid.Add(time.Hour), false},
+		{"paid, no payment time", "paid", nil, terms, paid, false},
+		{"already cancelled (repeat)", "cancelled", &paid, terms, paid.Add(time.Hour), false},
+		{"unpaid draft", "pending", nil, terms, paid, false},
+		{"held draft", "held", nil, terms, paid, false},
+		{"discarded", "discarded", nil, terms, paid, false},
 	}
 	for _, c := range cases {
-		ok, why := CanCancel(CancelState{Status: c.status, EventStart: start}, c.now, c.byOps)
+		ok, _, why := CanCancel(CancelState{Status: c.status, PaidAt: c.paidAt, Terms: c.terms}, c.now)
 		if ok != c.want || (!ok && why == "") {
 			t.Errorf("%s: got (%v, %q), want %v", c.name, ok, why, c.want)
 		}

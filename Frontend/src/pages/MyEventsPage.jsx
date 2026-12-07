@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useState } from "react";
-import { useNavigate } from "react-router-dom";
+import { Link, useNavigate } from "react-router-dom";
 import { myApi, registrationsApi } from "../api/endpoints";
 import { Panel, Badge, Button, Spinner, Alert, Empty, Pagination, usePaged } from "../components";
-import { describeRegistration, resumeDraft } from "../utils/registrationStatus";
+import { describeRegistration, resumeDraft, refundWindowText, REFUND_POLICY_PATH } from "../utils/registrationStatus";
 
 const posTone = { gold: "gold", silver: "purple", bronze: "pending", participation: "done" };
 
@@ -80,7 +80,7 @@ export default function MyEventsPage() {
       const res = await registrationsApi.cancel(r.registrationId, reason, note);
       setCancelling(null);
       setNotice(res.refundStatus === "pending_offline"
-        ? `Registration for ${r.eventName} cancelled. A refund of ₹${res.refundAmount} will be processed offline by our team; this page shows when it is done.`
+        ? `Registration for ${r.eventName} cancelled within the 48-hour window. A full refund of ₹${res.refundAmount} will be initiated to your original payment method after verification; this page shows when it is initiated.`
         : `Registration for ${r.eventName} cancelled.`);
       await load();
     } catch (e) {
@@ -148,19 +148,24 @@ export default function MyEventsPage() {
                 <div className="muted mb" style={{ fontSize: ".82rem" }}>{view.refund}</div>
               )}
               {view.canCancel && cancelling?.registrationId !== r.registrationId && (
-                <div className="row mb" style={{ gap: 8 }}>
+                <div className="row mb" style={{ gap: 8, alignItems: "center" }}>
                   <Button variant="o" size="sm" onClick={() => openCancel(r)}>Cancel registration</Button>
+                  <span className="muted" style={{ fontSize: ".75rem" }}>{refundWindowText(r.refundDeadline)}</span>
                 </div>
               )}
               {view.cannotCancelWhy && (
-                <div className="muted mb" style={{ fontSize: ".75rem" }}>Cancellation closed: {view.cannotCancelWhy}.</div>
+                <div className="muted mb" style={{ fontSize: ".75rem" }}>
+                  Self-service cancellation closed: {view.cannotCancelWhy}.{" "}
+                  <Link to={REFUND_POLICY_PATH}>Cancellation &amp; Refund Policy</Link>
+                </div>
               )}
               {cancelling?.registrationId === r.registrationId && (
                 <div className="alert mb" style={{ background: "#fff", border: "1.5px solid var(--line)" }}>
                   <p className="muted" style={{ fontSize: ".8rem", marginBottom: 12 }}>
                     Cancel all {r.entries.length} entr{r.entries.length === 1 ? "y" : "ies"} for <b>{r.eventName}</b>{" "}
-                    (₹{r.total} paid)? The places are released at once. Any refund is processed{" "}
-                    <b>offline by our team</b>; it is not returned automatically to your payment method.
+                    (₹{r.total} paid)? The places are released at once. Within 48 hours of payment you receive a{" "}
+                    <b>full refund</b>, initiated to your original payment method after verification; you are notified when it is
+                    initiated. <Link to={REFUND_POLICY_PATH}>Policy</Link>
                   </p>
                   <div className="f">
                     <select className={reason ? "filled" : ""} value={reason} onChange={(e) => setReason(e.target.value)}>

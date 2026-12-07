@@ -313,13 +313,24 @@ func (s *Service) Booking(ctx context.Context, id, familyID string) (*Booking, e
 // annotate fills in the derived fields the client needs. CanCancel is computed
 // with the same function the cancel endpoint enforces, so a button that looks
 // enabled always works.
+//
+// The window is judged on the database clock read with the booking (the
+// clock that stamped confirmed_at), falling back to the service clock.
 func (s *Service) annotate(b *Booking, now time.Time) {
+	if !b.dbNow.IsZero() {
+		now = b.dbNow
+	}
 	ok, why := CanCancel(CancelCheck{
-		Status: b.Status, EventStart: b.EventStart, Total: b.Total,
+		Status: b.Status, ConfirmedAt: b.ConfirmedAt, Terms: b.Terms, Total: b.Total,
 	}, now)
 	b.CanCancel = ok
 	if !ok {
 		b.CannotCancelWhy = why
+	}
+	b.RefundPolicy = b.Terms.Version
+	if b.Terms.Known() && b.ConfirmedAt != nil {
+		d := b.Terms.Deadline(*b.ConfirmedAt)
+		b.RefundDeadline = &d
 	}
 }
 

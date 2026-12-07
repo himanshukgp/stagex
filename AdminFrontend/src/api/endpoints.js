@@ -114,8 +114,11 @@ export const opsApi = {
   },
   recordRegistrationRefund: (id, body) =>
     request(`/admin/ops/registration-refunds/${id}`, { method: "PATCH", body }),
-  cancelRegistration: (id, reason, note) =>
-    request(`/admin/ops/registrations/${id}/cancel`, { method: "POST", body: { reason, note } }),
+  // A support request under the client refund policy (§4). kind is
+  // "registrations" or "bookings"; body is {reason, note, basis, channel,
+  // requestedAt}. preview decides and writes nothing.
+  cancelPurchase: (kind, id, body, preview = false) =>
+    request(`/admin/ops/${kind}/${encodeURIComponent(id)}/cancel${preview ? "/preview" : ""}`, { method: "POST", body }),
   paymentExceptions: (status = "", q = "") => {
     const p = new URLSearchParams();
     if (status) p.set("status", status);

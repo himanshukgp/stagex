@@ -9,6 +9,16 @@ export function SalesClosedNotice({ message }) {
   </p>;
 }
 
+// RefundTerms states the client's Cancellation & Refund Policy before money is
+// taken, on both purchase flows (registrations and seat bookings). A plain
+// link in a new tab, so reading the policy never abandons the checkout.
+export function RefundTerms() {
+  return <p className="muted mt" style={{ fontSize: ".78rem" }}>
+    Cancel within 48 hours of successful payment for a full refund, subject to verification.{" "}
+    <a href="/policies/cancellation-refunds" target="_blank" rel="noopener">Cancellation &amp; Refund Policy</a>
+  </p>;
+}
+
 // PaymentActions renders the one control that moves a purchase forward for the
 // order the server returned. It never decides prices or outcomes: the order's
 // provider and mode come from the server, and so does `salesClosed`.
@@ -16,14 +26,20 @@ export default function PaymentActions({ order, busy, awaitingVerification, onPr
   // salesClosed is the server's message, or true when it sent none.
   if (salesClosed) return <SalesClosedNotice message={typeof salesClosed === "string" ? salesClosed : ""} />;
   if (!order) {
-    return <Button className="mt" disabled={busy} onClick={onPrepare}>
-      {busy ? "Preparing payment…" : "Prepare payment"}
-    </Button>;
+    return <>
+      <RefundTerms />
+      <Button className="mt" disabled={busy} onClick={onPrepare}>
+        {busy ? "Preparing payment…" : "Prepare payment"}
+      </Button>
+    </>;
   }
   if (order.provider === "mock") {
-    return <div className="row mt" style={{ flexWrap: "wrap", gap: 8 }}>
-      <Button variant="g" disabled={busy} onClick={() => onPay(true)}>Complete demo payment</Button>
-    </div>;
+    return <>
+      <RefundTerms />
+      <div className="row mt" style={{ flexWrap: "wrap", gap: 8 }}>
+        <Button variant="g" disabled={busy} onClick={() => onPay(true)}>Complete demo payment</Button>
+      </div>
+    </>;
   }
   if (order.provider === "free") {
     return <Button className="mt" disabled={busy} onClick={() => onPay()}>Confirm for free</Button>;
@@ -34,6 +50,7 @@ export default function PaymentActions({ order, busy, awaitingVerification, onPr
   const amount = (order.amountPaise / 100).toLocaleString("en-IN", { maximumFractionDigits: 2 });
   const live = order.mode === "live";
   return <>
+    <RefundTerms />
     <p className="muted mt">
       {live ? "You will pay securely through Razorpay." : "Razorpay test checkout will not charge you."}
     </p>

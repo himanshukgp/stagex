@@ -1,8 +1,10 @@
 package tickets
 
 import (
-	"github.com/iig/stagex/backend/internal/platform/razorpay"
 	"time"
+
+	"github.com/iig/stagex/backend/internal/platform/razorpay"
+	"github.com/iig/stagex/backend/internal/refundpolicy"
 )
 
 // Wire shapes for the booking flow. Read models first, then request bodies.
@@ -162,6 +164,16 @@ type Booking struct {
 	RefundStatus string  `json:"refundStatus"`
 	RefundAmount float64 `json:"refundAmount"`
 	RefundNote   string  `json:"refundNote,omitempty"`
+	// The refund terms stamped at payment (migration 013), the resulting
+	// deadline, and how a cancellation's refund was decided.
+	Terms          refundpolicy.Terms `json:"-"`
+	RefundPolicy   string             `json:"refundPolicy,omitempty"`
+	RefundDeadline *time.Time         `json:"refundDeadline,omitempty"`
+	RefundBasis    string             `json:"refundBasis,omitempty"`
+	RefundDecision string             `json:"refundDecision,omitempty"`
+	// dbNow is the database clock at read time: the cancel window is judged
+	// on the same clock that stamped confirmed_at.
+	dbNow time.Time
 
 	Items []BookingItem `json:"items,omitempty"`
 

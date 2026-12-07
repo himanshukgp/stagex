@@ -75,7 +75,7 @@ export default function TicketSalesPage() {
       await opsApi.settleRefund(settling.id, "completed", payoutRef);
       setSettling(null);
       setPayoutRef("");
-      setNotice("Refund marked as paid out.");
+      setNotice("Refund recorded as initiated.");
       await load();
     } catch (e) {
       setError(e.message);
@@ -119,7 +119,8 @@ export default function TicketSalesPage() {
           <h1>Ticket Sales</h1>
           <p>
             Seat bookings across every event with a published seating
-            arrangement. Refunds are settled offline and recorded here.
+            arrangement. Approved refunds (Cancellation &amp; Refund Policy) are
+            initiated to the original payment method and recorded here.
           </p>
         </div>
         <Button variant="o" onClick={() => load()}>Refresh</Button>
@@ -291,7 +292,7 @@ export default function TicketSalesPage() {
                     {b.refundStatus === "pending_offline" ? (
                       <Badge tone="err">{money(b.refundAmount)} due</Badge>
                     ) : b.refundStatus === "completed" ? (
-                      <Badge tone="open">{money(b.refundAmount)} paid</Badge>
+                      <Badge tone="open">{money(b.refundAmount)} initiated</Badge>
                     ) : (
                       <span className="muted">—</span>
                     )}
@@ -301,7 +302,7 @@ export default function TicketSalesPage() {
                       {b.refundStatus === "pending_offline" && (
                         <Button size="sm" disabled={busy}
                                 onClick={() => { setSettling(b); setPayoutRef(""); }}>
-                          Mark refunded
+                          Refund initiated
                         </Button>
                       )}
                       {b.refundStatus === "completed" && (
@@ -326,20 +327,21 @@ export default function TicketSalesPage() {
             <>
               <Button variant="o" onClick={() => setSettling(null)}>Cancel</Button>
               <Button onClick={settle} disabled={busy}>
-                {busy ? "Saving…" : `Mark ${money(settling.refundAmount)} as paid`}
+                {busy ? "Saving…" : `Record ${money(settling.refundAmount)} as initiated`}
               </Button>
             </>
           }
         >
           <p className="muted" style={{ fontSize: ".84rem", marginBottom: 14 }}>
-            Confirm that <b>{money(settling.refundAmount)}</b> has been returned to{" "}
-            <b>{settling.familyName || settling.phone}</b> outside the platform.
-            This only records the payout — it does not move any money.
+            Confirm that a refund of <b>{money(settling.refundAmount)}</b> to{" "}
+            <b>{settling.familyName || settling.phone}</b> has been initiated through the
+            original payment method (Razorpay Dashboard). The family sees it as initiated.
+            This only records it; it does not move any money.
           </p>
           <div className="f">
             <input placeholder=" " value={payoutRef}
                    onChange={(e) => setPayoutRef(e.target.value)} />
-            <label>Payout reference (bank UTR, receipt no.)</label>
+            <label>Razorpay refund id (or receipt no.)</label>
           </div>
         </Modal>
       )}

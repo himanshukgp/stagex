@@ -5,25 +5,24 @@ import (
 	"time"
 
 	"github.com/iig/stagex/backend/internal/platform/httpx"
-	"github.com/iig/stagex/backend/internal/tickets"
+	"github.com/iig/stagex/backend/internal/refundpolicy"
 )
 
 // Registration cancellation: the rules, free of I/O (gap analysis #6).
 //
-// PROVISIONAL POLICY, pending the merchant's written cancellation and refund
-// policy (launch plan, merchant-facing pages). Until Operations signs it off
-// the rules deliberately mirror ticket bookings:
+// The refund rule is the client's Cancellation & Refund Policy, applied by
+// package refundpolicy to registrations and seat bookings alike (it replaced
+// the provisional event-day cut-off):
 //
 //   - only a PAID registration is cancelled (an unpaid draft is discarded);
 //   - the whole registration is cancelled: no partial (per-participant)
 //     cancellation is offered;
-//   - a family may cancel until the START of the event's first day
-//     (tickets.EventNotStarted, the same cut-off ticket buyers get);
-//   - the refund owed is everything captured for the registration, settled by
-//     hand and recorded by Ops (refund_status pending_offline -> completed).
-//
-// Changing the cut-off or the refund amount is a policy decision for the
-// owner; it belongs here and nowhere else.
+//   - a family may cancel by themselves only inside the refund window stamped
+//     at payment (48 hours from successful payment), for a full refund of
+//     everything captured; afterwards they contact support and Ops decides
+//     on the request's original submission time (policy §4);
+//   - refunds are made by hand through the original payment method and
+//     recorded by Ops (refund_status pending_offline -> completed).
 
 // CancellationReasons is the closed set a family or Ops may choose from, so
 // "why do people cancel?" stays reportable. The note carries the detail.
@@ -41,10 +40,12 @@ type CancelRequest struct {
 	Note   string `json:"note"`
 }
 
-// CancelState is what cancellation is judged from.
+// CancelState is what cancellation is judged from: the status, and the
+// payment time and refund terms stamped at payment (migration 013).
 type CancelState struct {
-	Status     string    // registrations.status
-	EventStart time.Time // events.start_date
+	Status string
+	PaidAt *time.Time
+	Terms  refundpolicy.Terms
 }
 
 // Cancellation is the outcome reported back to the caller.
@@ -54,26 +55,27 @@ type Cancellation struct {
 	CancelledAt    time.Time `json:"cancelledAt"`
 	RefundStatus   string    `json:"refundStatus"`
 	RefundAmount   float64   `json:"refundAmount"`
+	Decision       string    `json:"decision"`
 }
 
-// CanCancel reports whether the family may cancel now, with the reason it may
-// not. Ops cancellation skips the cut-off but not the status rule.
-func CanCancel(st CancelState, now time.Time, byOps bool) (bool, string) {
+// CanCancel reports whether the family may cancel by themselves at now, the
+// refund deadline (zero if none applies) and the reason they may not.
+func CanCancel(st CancelState, now time.Time) (bool, time.Time, string) {
 	switch st.Status {
 	case "paid":
 	case "cancelled":
-		return false, "this registration is already cancelled"
+		return false, time.Time{}, "this registration is already cancelled"
 	case "pending", "held":
-		return false, "this registration is not paid yet; discard it instead"
+		return false, time.Time{}, "this registration is not paid yet; discard it instead"
 	case "discarded":
-		return false, "this registration was discarded"
+		return false, time.Time{}, "this registration was discarded"
 	default:
-		return false, "this registration cannot be cancelled"
+		return false, time.Time{}, "this registration cannot be cancelled"
 	}
-	if !byOps && !tickets.EventNotStarted(st.EventStart, now) {
-		return false, "the event has started; registrations can no longer be cancelled"
+	if st.PaidAt == nil {
+		return false, time.Time{}, "the payment time is not recorded; please contact support to cancel"
 	}
-	return true, ""
+	return refundpolicy.SelfService(st.Terms, *st.PaidAt, now)
 }
 
 // ValidateCancelRequest checks and normalises the reason and note.

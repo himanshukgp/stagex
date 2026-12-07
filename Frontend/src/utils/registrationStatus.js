@@ -55,9 +55,31 @@ export function describeRefund(c) {
   if (!c) return "";
   const who = c.cancelledBy === "family" ? "You cancelled" : "Cancelled by StageX";
   const why = c.reasonLabel ? ` (${c.reasonLabel})` : "";
-  if (c.refundStatus === "pending_offline") return `${who}${why}. Refund of ₹${c.refundAmount} is being processed.`;
-  if (c.refundStatus === "completed") return `${who}${why}. ₹${c.refundAmount} refunded${c.refundRef ? ` · ref ${c.refundRef}` : ""}.`;
+  // Client policy §5: initiated through the original payment method, the
+  // family notified on initiation; no fixed settlement time is promised.
+  if (c.refundStatus === "pending_offline")
+    return `${who}${why}. Full refund of ₹${c.refundAmount} approved; it will be initiated to your original payment method after verification.`;
+  if (c.refundStatus === "completed")
+    return `${who}${why}. Refund of ₹${c.refundAmount} initiated to your original payment method${c.refundRef ? ` · ref ${c.refundRef}` : ""}. Your bank or payment provider decides when it arrives.`;
+  if (c.decision) return `${who}${why}. No refund: ${c.decision}`;
   return `${who}${why}. No payment was taken, so no refund is due.`;
+}
+
+/** The public Cancellation & Refund Policy page. */
+export const REFUND_POLICY_PATH = "/policies/cancellation-refunds";
+
+/**
+ * refundWindowText states a purchase's self-service refund deadline (48 hours
+ * from successful payment under the client policy), in IST. The server
+ * decides; this only words its refundDeadline.
+ * @returns {string} "" when the server gave no deadline
+ */
+export function refundWindowText(deadline) {
+  if (!deadline) return "";
+  const at = new Date(deadline).toLocaleString("en-IN", {
+    timeZone: "Asia/Kolkata", day: "numeric", month: "short", hour: "2-digit", minute: "2-digit",
+  });
+  return `Full refund if you cancel by ${at} IST (48 hours from payment).`;
 }
 
 /**

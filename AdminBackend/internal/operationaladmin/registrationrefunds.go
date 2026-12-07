@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -50,6 +51,14 @@ type RegistrationRefundRow struct {
 	Provider  string `json:"provider"`
 	OrderRef  string `json:"orderRef"`
 	PaymentID string `json:"paymentId"`
+	// The policy decision: when it was paid, the terms stamped then, when and
+	// how the request was originally made, on what basis, and why.
+	PaidAt         *time.Time `json:"paidAt,omitempty"`
+	RefundPolicy   string     `json:"refundPolicy,omitempty"`
+	RequestedAt    *time.Time `json:"requestedAt,omitempty"`
+	RequestChannel string     `json:"requestChannel,omitempty"`
+	RefundBasis    string     `json:"refundBasis,omitempty"`
+	RefundDecision string     `json:"refundDecision,omitempty"`
 }
 
 // RegistrationConflict is one person entered twice in one category.
@@ -70,7 +79,9 @@ func (s registrationRefundService) list(ctx context.Context, status, q, onlyID s
 		SELECT r.id::text, e.name, e.start_date, COALESCE(f.display_name,''), COALESCE(f.phone,''), r.total,
 		       r.cancelled_at, r.cancelled_by, r.cancel_reason, r.cancel_note,
 		       r.refund_status, r.refund_amount, r.refund_ref, r.refund_note, r.refunded_by, r.refunded_at,
-		       COALESCE(p.provider,''), COALESCE(p.order_ref,''), COALESCE(p.payment_id,'')
+		       COALESCE(p.provider,''), COALESCE(p.order_ref,''), COALESCE(p.payment_id,''),
+		       r.paid_at, COALESCE(r.refund_policy,''), r.refund_requested_at, r.refund_request_channel,
+		       r.refund_basis, r.refund_decision
 		FROM registrations r
 		JOIN events e ON e.id = r.event_id
 		LEFT JOIN families f ON f.id = r.family_id
@@ -94,7 +105,8 @@ func (s registrationRefundService) list(ctx context.Context, status, q, onlyID s
 		if err := rows.Scan(&x.RegistrationID, &x.EventName, &x.EventStart, &x.FamilyName, &x.Phone, &x.Total,
 			&x.CancelledAt, &x.CancelledBy, &x.CancelReason, &x.CancelNote,
 			&x.RefundStatus, &x.RefundAmount, &x.RefundRef, &x.RefundNote, &x.RefundedBy, &x.RefundedAt,
-			&x.Provider, &x.OrderRef, &x.PaymentID); err != nil {
+			&x.Provider, &x.OrderRef, &x.PaymentID,
+			&x.PaidAt, &x.RefundPolicy, &x.RequestedAt, &x.RequestChannel, &x.RefundBasis, &x.RefundDecision); err != nil {
 			return nil, err
 		}
 		out = append(out, x)
@@ -113,15 +125,17 @@ func (s registrationRefundService) one(ctx context.Context, id string) (*Registr
 	return &list[0], nil
 }
 
-// cancel is the Ops cancellation. Same locks, in the same order, as the
-// family's cancel and every payment settle: event capacity lock, then the
-// registration row. A capture landing afterwards is filed for refund by the
+// cancelRegistration is the Ops cancellation of a paid registration on a
+// support request (or organizer / statutory basis). Same locks, in the same
+// order, as the family's cancel and every payment settle: event capacity
+// lock, then the registration row. With preview it decides and writes
+// nothing. A capture landing afterwards is filed for refund by the
 // participant API (purchase closed), never honoured.
-func (s registrationRefundService) cancel(ctx context.Context, id, actor string, req registrationCancel) (map[string]any, error) {
+func (s registrationRefundService) cancelRegistration(ctx context.Context, id, actor string, req opsCancel, preview bool) (*opsOutcome, error) {
 	if !isUUID(id) {
 		return nil, httpx.ErrNotFound("registration not found")
 	}
-	out := map[string]any{"registrationId": id}
+	var out opsOutcome
 	err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
 		var eventID string
 		if err := tx.QueryRow(ctx, `SELECT event_id FROM registrations WHERE id=$1`, id).Scan(&eventID); err != nil {
@@ -133,39 +147,98 @@ func (s registrationRefundService) cancel(ctx context.Context, id, actor string,
 		if _, err := tx.Exec(ctx, `SELECT stagex_lock_event_capacity($1)`, eventID); err != nil {
 			return err
 		}
-		var status string
-		if err := tx.QueryRow(ctx, `SELECT status FROM registrations WHERE id=$1 FOR UPDATE`, id).Scan(&status); err != nil {
+		var f purchaseFacts
+		if err := tx.QueryRow(ctx, `
+			SELECT r.status, r.paid_at, COALESCE(r.refund_policy,''), COALESCE(r.refund_window_hours,0), now(),
+			       (SELECT COALESCE(sum(amount),0) FROM payments WHERE registration_id=r.id AND status='success')
+			FROM registrations r WHERE r.id=$1 FOR UPDATE`, id).
+			Scan(&f.Status, &f.PaidAt, &f.Terms.Version, &f.Terms.WindowHours, &f.DBNow, &f.Captured); err != nil {
 			return err
 		}
-		v, err := ValidateRegistrationCancel(status, req)
+		o, err := DecideOpsCancel("registration", f, req)
 		if err != nil {
 			return err
 		}
-		var captured float64
-		if err := tx.QueryRow(ctx, `SELECT COALESCE(sum(amount),0) FROM payments WHERE registration_id=$1 AND status='success'`, id).
-			Scan(&captured); err != nil {
-			return err
-		}
-		refund := RefundNotApplicable
-		if captured > 0 {
-			refund = RefundPending
+		out = o
+		if preview {
+			return nil
 		}
 		if _, err := tx.Exec(ctx, `
 			UPDATE registrations SET status='cancelled', cancelled_at=now(), cancelled_by=$2,
-			       cancel_reason=$3, cancel_note=$4, refund_status=$5, refund_amount=$6, updated_at=now()
-			WHERE id=$1`, id, actor, v.Reason, v.Note, refund, captured); err != nil {
+			       cancel_reason=$3, cancel_note=$4, refund_status=$5, refund_amount=$6,
+			       refund_requested_at=$7, refund_request_channel=$8, refund_basis=$9, refund_decision=$10,
+			       updated_at=now()
+			WHERE id=$1`, id, actor, strings.TrimSpace(req.Reason), strings.TrimSpace(req.Note), o.RefundStatus, o.RefundAmount,
+			o.RequestedAt, o.Channel, o.Basis, o.Decision); err != nil {
 			return err
 		}
-		if _, err := tx.Exec(ctx, `UPDATE entries SET status='cancelled', updated_at=now() WHERE registration_id=$1 AND status='active'`, id); err != nil {
-			return err
-		}
-		out["status"], out["refundStatus"], out["refundAmount"] = "cancelled", refund, captured
-		return nil
+		_, err = tx.Exec(ctx, `UPDATE entries SET status='cancelled', updated_at=now() WHERE registration_id=$1 AND status='active'`, id)
+		return err
 	})
 	if err != nil {
 		return nil, err
 	}
-	return out, nil
+	return &out, nil
+}
+
+// cancelBooking is the Ops cancellation of a confirmed seat booking, found by
+// id or reference (SX-...). It releases the seats, locking their rows in
+// seat order first (gotcha 11) so it cannot deadlock with a concurrent hold.
+func (s registrationRefundService) cancelBooking(ctx context.Context, idOrRef, actor string, req opsCancel, preview bool) (*opsOutcome, error) {
+	idOrRef = strings.TrimSpace(idOrRef)
+	var out opsOutcome
+	err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+		var id, eventID string
+		var f purchaseFacts
+		err := tx.QueryRow(ctx, `
+			SELECT b.id::text, b.event_id::text, b.status, b.confirmed_at,
+			       COALESCE(b.refund_policy,''), COALESCE(b.refund_window_hours,0), now(),
+			       (SELECT COALESCE(sum(amount),0) FROM booking_payments WHERE booking_id=b.id AND status='succeeded')
+			FROM bookings b WHERE b.id::text = lower($1) OR b.reference = upper($1) FOR UPDATE OF b`, idOrRef).
+			Scan(&id, &eventID, &f.Status, &f.PaidAt, &f.Terms.Version, &f.Terms.WindowHours, &f.DBNow, &f.Captured)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return httpx.ErrNotFound("booking not found")
+		}
+		if err != nil {
+			return err
+		}
+		o, err := DecideOpsCancel("booking", f, req)
+		if err != nil {
+			return err
+		}
+		out = o
+		if preview {
+			return nil
+		}
+		// bookings.cancelled_by is a role (migration 008 CHECK: family, admin,
+		// system), unlike registrations which store the actor; the admin who
+		// recorded the request goes in the staff-only cancelled_by_admin (013).
+		if _, err := tx.Exec(ctx, `
+			UPDATE bookings SET status='cancelled', cancelled_at=now(), cancelled_by='admin', cancelled_by_admin=$10,
+			       cancellation_reason=$2, cancellation_note=$3, refund_status=$4, refund_amount=$5,
+			       refund_requested_at=$6, refund_request_channel=$7, refund_basis=$8, refund_decision=$9,
+			       updated_at=now()
+			WHERE id=$1`, id, strings.TrimSpace(req.Reason), strings.TrimSpace(req.Note), o.RefundStatus, o.RefundAmount,
+			o.RequestedAt, o.Channel, o.Basis, o.Decision, actor); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `UPDATE booking_items SET status='cancelled' WHERE booking_id=$1`, id); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `SELECT seat_id FROM event_seat_status WHERE event_id=$1 AND booking_id=$2
+			ORDER BY seat_id FOR UPDATE`, eventID, id); err != nil {
+			return err
+		}
+		_, err = tx.Exec(ctx, `
+			UPDATE event_seat_status
+			SET status='available', held_by=NULL, hold_group_id=NULL, hold_expires_at=NULL, booking_id=NULL, updated_at=now()
+			WHERE event_id=$1 AND booking_id=$2`, eventID, id)
+		return err
+	})
+	if err != nil {
+		return nil, err
+	}
+	return &out, nil
 }
 
 // recordRefund marks a registration refund completed (with its reference) or
@@ -256,15 +329,30 @@ func registerRegistrationRefunds(mux *http.ServeMux, pool *pgxpool.Pool, guard f
 		out, err := svc.recordRefund(r.Context(), r.PathValue("id"), adminActor(r), u)
 		respond(w, out, err)
 	})))
-	mux.Handle("POST /admin/ops/registrations/{id}/cancel", guard(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		var req registrationCancel
-		if err := httpx.Decode(r, &req); err != nil {
-			httpx.Error(w, err)
-			return
+	// Support requests (policy §4): preview the decision, then cancel.
+	// .../cancel/preview decides and writes nothing.
+	for _, kind := range []string{"registrations", "bookings"} {
+		kind := kind
+		handle := func(preview bool) http.HandlerFunc {
+			return func(w http.ResponseWriter, r *http.Request) {
+				var req opsCancel
+				if err := httpx.Decode(r, &req); err != nil {
+					httpx.Error(w, err)
+					return
+				}
+				var out *opsOutcome
+				var err error
+				if kind == "registrations" {
+					out, err = svc.cancelRegistration(r.Context(), r.PathValue("id"), adminActor(r), req, preview)
+				} else {
+					out, err = svc.cancelBooking(r.Context(), r.PathValue("id"), adminActor(r), req, preview)
+				}
+				respond(w, out, err)
+			}
 		}
-		out, err := svc.cancel(r.Context(), r.PathValue("id"), adminActor(r), req)
-		respond(w, out, err)
-	})))
+		mux.Handle("POST /admin/ops/"+kind+"/{id}/cancel", guard(handle(false)))
+		mux.Handle("POST /admin/ops/"+kind+"/{id}/cancel/preview", guard(handle(true)))
+	}
 	mux.Handle("GET /admin/ops/registration-conflicts", guard(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		data, err := svc.conflicts(r.Context())
 		respond(w, data, err)

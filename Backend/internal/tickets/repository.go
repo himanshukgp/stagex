@@ -13,6 +13,7 @@ import (
 	"github.com/iig/stagex/backend/internal/paymentexceptions"
 	"github.com/iig/stagex/backend/internal/platform/httpx"
 	"github.com/iig/stagex/backend/internal/platform/razorpay"
+	"github.com/iig/stagex/backend/internal/refundpolicy"
 )
 
 // Repository holds every SQL statement for booking. The transactional methods
@@ -681,7 +682,9 @@ const bookingSelect = `
 	       b.coupon_code, b.hold_expires_at, b.created_at, b.confirmed_at, b.cancelled_at,
 	       b.cancellation_reason, b.cancellation_note, b.cancelled_by,
 	       b.refund_status, b.refund_amount, b.refund_note,
-	       (SELECT count(*) FROM booking_payments p WHERE p.booking_id = b.id)
+	       (SELECT count(*) FROM booking_payments p WHERE p.booking_id = b.id),
+	       COALESCE(b.refund_policy, ''), COALESCE(b.refund_window_hours, 0),
+	       b.refund_basis, b.refund_decision, now()
 	FROM bookings b
 	JOIN events e ON e.id = b.event_id
 	LEFT JOIN admin_halls h ON h.id = e.hall_id`
@@ -692,7 +695,8 @@ func scanBooking(row pgx.Row) (*Booking, error) {
 		&b.EventStart, &b.HallName, &b.Status, &b.SeatCount, &b.Subtotal, &b.Discount,
 		&b.Total, &b.CouponCode, &b.HoldExpiresAt, &b.CreatedAt, &b.ConfirmedAt,
 		&b.CancelledAt, &b.CancellationReason, &b.CancellationNote, &b.CancelledBy,
-		&b.RefundStatus, &b.RefundAmount, &b.RefundNote, &b.PaymentAttempts); err != nil {
+		&b.RefundStatus, &b.RefundAmount, &b.RefundNote, &b.PaymentAttempts,
+		&b.Terms.Version, &b.Terms.WindowHours, &b.RefundBasis, &b.RefundDecision, &b.dbNow); err != nil {
 		return nil, err
 	}
 	if label, ok := CancellationReasons[b.CancellationReason]; ok {
@@ -1140,7 +1144,7 @@ func (r *Repository) applyConfirm(ctx context.Context, p bookingPayment, payment
 // family keeps a complete history. Refunds are settled offline, so this only
 // files the work item.
 func (r *Repository) Cancel(ctx context.Context, bookingID, familyID, reason, note string,
-	now time.Time) (*CancelResult, error) {
+	_ time.Time) (*CancelResult, error) {
 
 	tx, err := r.pool.Begin(ctx)
 	if err != nil {
@@ -1150,24 +1154,33 @@ func (r *Repository) Cancel(ctx context.Context, bookingID, familyID, reason, no
 
 	var status, groupID, eventID string
 	var total float64
-	var eventStart time.Time
+	var confirmedAt *time.Time
+	var terms refundpolicy.Terms
+	var dbNow time.Time
 	if err = tx.QueryRow(ctx, `
-		SELECT b.status, b.hold_group_id::text, b.event_id::text, b.total, e.start_date
-		FROM bookings b JOIN events e ON e.id = b.event_id
-		WHERE b.id=$1 AND b.family_id=$2 FOR UPDATE OF b`,
-		bookingID, familyID).Scan(&status, &groupID, &eventID, &total, &eventStart); err != nil {
+		SELECT status, hold_group_id::text, event_id::text, total, confirmed_at,
+		       COALESCE(refund_policy,''), COALESCE(refund_window_hours,0), now()
+		FROM bookings WHERE id=$1 AND family_id=$2 FOR UPDATE`,
+		bookingID, familyID).Scan(&status, &groupID, &eventID, &total, &confirmedAt,
+		&terms.Version, &terms.WindowHours, &dbNow); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil, httpx.ErrNotFound("booking not found")
 		}
 		return nil, err
 	}
 
-	// The event's live start date is used, not a copy taken at purchase, so a
-	// rescheduled event moves the cancellation window with it.
+	// The client's policy: 48 hours from successful payment, judged at the
+	// database clock (the one that stamped confirmed_at). `now` from the
+	// service is not used for this decision.
 	if ok, why := CanCancel(CancelCheck{
-		Status: status, EventStart: eventStart, Total: total,
-	}, now); !ok {
+		Status: status, ConfirmedAt: confirmedAt, Terms: terms, Total: total,
+	}, dbNow); !ok {
 		return nil, httpx.ErrConflict(why)
+	}
+	decision, derr := refundpolicy.Decide(refundpolicy.Request{Terms: terms, PaidAt: *confirmedAt,
+		RequestedAt: dbNow, Basis: refundpolicy.BasisCustomerRequest})
+	if derr != nil || !decision.Refundable {
+		return nil, httpx.ErrConflict("the refund window has closed; please contact support")
 	}
 
 	plan := PlanRefund(status, total)
@@ -1175,8 +1188,10 @@ func (r *Repository) Cancel(ctx context.Context, bookingID, familyID, reason, no
 	if _, err = tx.Exec(ctx, `
 		UPDATE bookings SET status='cancelled', cancelled_at=now(), cancelled_by='family',
 		       cancellation_reason=$2, cancellation_note=$3,
-		       refund_status=$4, refund_amount=$5, updated_at=now()
-		WHERE id=$1`, bookingID, reason, note, plan.Status, plan.Amount); err != nil {
+		       refund_status=$4, refund_amount=$5,
+		       refund_requested_at=now(), refund_request_channel='self_service',
+		       refund_basis='customer_request', refund_decision=$6, updated_at=now()
+		WHERE id=$1`, bookingID, reason, note, plan.Status, plan.Amount, decision.Explanation); err != nil {
 		return nil, err
 	}
 	// Items are marked cancelled rather than removed — this is the historical

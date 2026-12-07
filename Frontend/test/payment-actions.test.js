@@ -26,6 +26,14 @@ test("payment actions expose the current mode and verification retry", async (t)
   assert.match(live, /Pay ₹2.45</);
   assert.doesNotMatch(live, /test/i);
 
+  // Every paying path states the 48-hour refund terms and links the policy
+  // before money is taken; a free confirmation has nothing to refund.
+  for (const html of [razorpay, live, render("mock"), render("razorpay", { order: null })]) {
+    assert.match(html, /within 48 hours of successful payment for a full refund/);
+    assert.match(html, /href="\/policies\/cancellation-refunds"/);
+  }
+  assert.doesNotMatch(render("free", { order: { provider: "free", amountPaise: 0 } }), /48 hours/);
+
   // Closed collections replace every payment control with the server's message.
   const closed = render("razorpay", { salesClosed: "Sales open soon." });
   assert.match(closed, /Sales open soon\./);
