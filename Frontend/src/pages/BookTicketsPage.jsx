@@ -3,6 +3,7 @@ import { useNavigate, useParams } from "react-router-dom";
 import { Button, Panel, Stepper } from "../components";
 import PaymentActions from "../components/PaymentActions";
 import { createCheckout } from "../utils/checkout";
+import { useAuth } from "../context/AuthContext";
 import { ticketsApi } from "../api/endpoints";
 
 // =============================================================================
@@ -56,6 +57,7 @@ function seatFill(seat, selected) {
 export default function BookTicketsPage() {
   const { id: eventId } = useParams();
   const navigate = useNavigate();
+  const { family } = useAuth();
 
   const [map, setMap] = useState(null);
   const [loading, setLoading] = useState(true);
@@ -70,7 +72,10 @@ export default function BookTicketsPage() {
   const [quote, setQuote] = useState(null);
   const [booking, setBooking] = useState(null);
   const [intent, setIntent] = useState(null);
-  const checkout = useMemo(() => intent && createCheckout(intent, "StageX seat booking"), [intent]);
+  const checkout = useMemo(
+    () => intent && createCheckout(intent, "StageX seat booking", family),
+    [intent, family]
+  );
   const [remaining, setRemaining] = useState(0);
 
   // Seats the buyer just lost to someone else, highlighted on the plan.

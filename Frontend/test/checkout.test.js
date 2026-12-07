@@ -40,6 +40,24 @@ for (const [flow, order, expectedRef, expectedAmount] of [
   });
 }
 
+test("checkout prefills the signed-in buyer's name and Indian mobile number", async () => {
+  let seen;
+  installCheckout(options => {
+    seen = options.prefill;
+    options.modal.ondismiss();
+  });
+  const session = checkout.createCheckout(registrationOrder, "Test", { displayName: "  Asha Rao ", phone: "9000000202" });
+  await assert.rejects(session.pay(() => assert.fail("settled a dismissed checkout")), /closed/i);
+  assert.deepEqual(seen, { name: "Asha Rao", contact: "+919000000202" });
+});
+
+test("prefill omits missing or invalid buyer details instead of guessing", () => {
+  assert.deepEqual(checkout.buyerPrefill(undefined), {});
+  assert.deepEqual(checkout.buyerPrefill({ displayName: "   ", phone: "12345" }), {});
+  assert.deepEqual(checkout.buyerPrefill({ phone: "1234567890" }), {});
+  assert.deepEqual(checkout.buyerPrefill({ displayName: "Ravi", phone: 9876543210 }), { name: "Ravi" });
+});
+
 test("dismissal or a failed checkout attempt never asks the server to settle", async () => {
   for (const close of [options => options.modal.ondismiss(), (_, fail) => fail({error: {description: "Declined"}})]) {
     installCheckout(close);

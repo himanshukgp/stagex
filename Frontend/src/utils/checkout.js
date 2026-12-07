@@ -18,7 +18,19 @@ export function loadRazorpay() {
   return loadingSdk;
 }
 
-async function collectProof(order, description) {
+// Prefill spares the buyer retyping details Razorpay asks for. It is a
+// convenience only: the buyer can still edit both fields in the popup, and
+// neither the order nor its server-side verification depends on them.
+export function buyerPrefill(buyer) {
+  const prefill = {};
+  const name = typeof buyer?.displayName === "string" ? buyer.displayName.trim() : "";
+  if (name) prefill.name = name;
+  const phone = typeof buyer?.phone === "string" ? buyer.phone.replace(/\D/g, "") : "";
+  if (/^[6-9]\d{9}$/.test(phone)) prefill.contact = "+91" + phone;
+  return prefill;
+}
+
+async function collectProof(order, description, buyer) {
   const orderId = order.orderRef || order.providerRef;
   if (!order.keyId?.startsWith("rzp_test_") || !orderId ||
       !Number.isSafeInteger(order.amountPaise) || order.amountPaise <= 0) {
@@ -33,6 +45,7 @@ async function collectProof(order, description) {
       order_id: orderId,
       amount: order.amountPaise,
       currency: order.currency || "INR",
+      prefill: buyerPrefill(buyer),
       theme: { color: "#6c5ce7" },
       retry: { enabled: false },
       modal: { ondismiss: () => reject(new Error("Checkout closed. You can retry this order.")) },
@@ -58,7 +71,8 @@ async function collectProof(order, description) {
 
 // A signed callback belongs to one server order. Keep it until the server
 // acknowledges it, so a verification retry never initiates a second payment.
-export function createCheckout(order, description) {
+// `buyer` is the signed-in family ({ displayName, phone }); optional.
+export function createCheckout(order, description, buyer) {
   let signedProof;
   let inFlight;
   async function settle(verify, mockSuccess) {
@@ -72,7 +86,7 @@ export function createCheckout(order, description) {
       return verify({});
     }
     if (order.provider !== "razorpay") throw new Error("Unrecognized payment provider.");
-    signedProof ??= await collectProof(order, description);
+    signedProof ??= await collectProof(order, description, buyer);
     const result = await verify(signedProof);
     signedProof = undefined;
     return result;

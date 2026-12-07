@@ -15,7 +15,7 @@ const STEPS = ["Participants", "Payment", "Confirmed"];
 export default function EventDetailPage() {
   const { id } = useParams();
   const navigate = useNavigate();
-  const { isAuthenticated } = useAuth();
+  const { isAuthenticated, family } = useAuth();
 
   const [event, setEvent] = useState(null);
   const [people, setPeople] = useState([]);
@@ -33,8 +33,8 @@ export default function EventDetailPage() {
   const [order, setOrder] = useState(null);
   const [locked, setLocked] = useState(false);
   const checkout = useMemo(
-    () => order && createCheckout(order, `Registration for ${event.name}`),
-    [order, event]
+    () => order && createCheckout(order, `Registration for ${event.name}`, family),
+    [order, event, family]
   );
   const [busy, setBusy] = useState(false);
 
