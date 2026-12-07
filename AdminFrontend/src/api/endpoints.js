@@ -103,6 +103,29 @@ export const opsApi = {
       method: "PATCH",
       body: { refundStatus, note },
     }),
+  // Registration refunds (cancelled paid registrations), the payment-exception
+  // queue (captured money that could not be fulfilled) and duplicate entries.
+  registrationRefunds: (status = "", q = "") => {
+    const p = new URLSearchParams();
+    if (status) p.set("status", status);
+    if (q) p.set("q", q);
+    const qs = p.toString();
+    return request(`/admin/ops/registration-refunds${qs ? `?${qs}` : ""}`);
+  },
+  recordRegistrationRefund: (id, body) =>
+    request(`/admin/ops/registration-refunds/${id}`, { method: "PATCH", body }),
+  cancelRegistration: (id, reason, note) =>
+    request(`/admin/ops/registrations/${id}/cancel`, { method: "POST", body: { reason, note } }),
+  paymentExceptions: (status = "", q = "") => {
+    const p = new URLSearchParams();
+    if (status) p.set("status", status);
+    if (q) p.set("q", q);
+    const qs = p.toString();
+    return request(`/admin/ops/payment-exceptions${qs ? `?${qs}` : ""}`);
+  },
+  resolvePaymentException: (id, body) =>
+    request(`/admin/ops/payment-exceptions/${id}`, { method: "PATCH", body }),
+  registrationConflicts: () => request("/admin/ops/registration-conflicts"),
   participants: {
     list: () => request("/admin/ops/participants"),
     update: (id, body) => request(`/admin/ops/participants/${id}`, { method: "PATCH", body }),

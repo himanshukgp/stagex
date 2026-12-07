@@ -44,6 +44,10 @@ export const registrationsApi = {
   quote: (payload) => request("/api/registrations/quote", { method: "POST", body: payload }),
   // Abandon an unpaid draft and release its places (idempotent).
   discard: (id) => request(`/api/registrations/${id}`, { method: "DELETE" }),
+  // Cancel a PAID registration (server decides eligibility and the refund owed).
+  cancel: (id, reason, note) =>
+    request(`/api/registrations/${id}/cancel`, { method: "POST", body: { reason, note } }),
+  cancellationReasons: () => request("/api/registrations/cancellation-reasons"),
 };
 
 export const paymentsApi = {

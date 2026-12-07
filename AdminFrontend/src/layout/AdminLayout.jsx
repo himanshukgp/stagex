@@ -27,6 +27,7 @@ const OPS_NAV = [
       { to: "/ops/events", label: "All Events" },
       { to: "/ops/participants", label: "Participants" },
       { to: "/ops/ticket-sales", label: "Ticket Sales" },
+      { to: "/ops/refunds", label: "Refunds & Exceptions" },
     ],
   },
 ];

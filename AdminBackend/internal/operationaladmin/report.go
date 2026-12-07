@@ -11,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/iig/stagex/adminbackend/internal/platform/finance"
 	"github.com/iig/stagex/adminbackend/internal/platform/httpx"
 )
 
@@ -68,7 +69,7 @@ func (s opsReportService) gather(ctx context.Context, eventID string) (*opsRepor
 		JOIN families f ON f.id = p.family_id
 		JOIN event_categories ec ON ec.id = en.event_category_id
 		JOIN admin_categories c ON c.id = ec.category_id
-		WHERE r.event_id=$1 ORDER BY p.name`, eventID)
+		WHERE r.event_id=$1 AND r.status IN ('paid','cancelled') ORDER BY p.name`, eventID)
 	if err != nil {
 		return nil, err
 	}
@@ -150,13 +151,20 @@ func (s opsReportService) gather(ctx context.Context, eventID string) (*opsRepor
 	return d, nil
 }
 
-// purge deletes every trace of the event across both domains, in one transaction.
+// purge deletes every trace of the event across both domains, in one
+// transaction, unless it holds money records (finance.GuardEventDeletion).
 func (s opsReportService) purge(ctx context.Context, eventID string) error {
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback(ctx) //nolint:errcheck
+	if _, err := tx.Exec(ctx, `SELECT id FROM events WHERE id=$1 FOR UPDATE`, eventID); err != nil {
+		return err
+	}
+	if err := finance.GuardEventDeletion(ctx, tx, eventID); err != nil {
+		return err
+	}
 	for _, q := range []string{
 		`DELETE FROM entries WHERE registration_id IN (SELECT id FROM registrations WHERE event_id=$1)`,
 		`DELETE FROM payments WHERE registration_id IN (SELECT id FROM registrations WHERE event_id=$1)`,

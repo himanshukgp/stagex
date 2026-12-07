@@ -25,6 +25,10 @@ type Repository interface {
 	// Discard abandons the family's unpaid draft. Idempotent; 404 for a
 	// registration that is not this family's, 409 for one that is not a draft.
 	Discard(ctx context.Context, familyID, regID string) (string, error)
+	// Cancel cancels the family's PAID registration if CanCancel allows it at
+	// now (judged under the event lock and the row lock), releases its places
+	// once and records the refund owed. 404 for another family's registration.
+	Cancel(ctx context.Context, familyID, regID string, req CancelRequest, now time.Time) (*Cancellation, error)
 }
 
 // DraftStore is the transaction-scoped view WithEventLock hands to the
@@ -109,6 +113,53 @@ func (r *pgRepository) Discard(ctx context.Context, familyID, regID string) (str
 		}
 	})
 	return status, err
+}
+
+func (r *pgRepository) Cancel(ctx context.Context, familyID, regID string, req CancelRequest, now time.Time) (*Cancellation, error) {
+	var eventID string
+	err := r.pool.QueryRow(ctx, `SELECT event_id FROM registrations WHERE id=$1 AND family_id=$2`, regID, familyID).Scan(&eventID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, httpx.ErrNotFound("registration not found")
+	}
+	if err != nil {
+		return nil, err
+	}
+	out := &Cancellation{RegistrationID: regID}
+	err = pgx.BeginFunc(ctx, r.pool, func(tx pgx.Tx) error {
+		// Event lock first, then the row: the order every settle and draft
+		// path uses, so a capture racing this cancel is decided strictly
+		// before or after it (after: the capture is filed for refund).
+		if _, err := tx.Exec(ctx, `SELECT stagex_lock_event_capacity($1)`, eventID); err != nil {
+			return err
+		}
+		var st CancelState
+		if err := tx.QueryRow(ctx, `SELECT r.status, e.start_date FROM registrations r JOIN events e ON e.id = r.event_id
+			WHERE r.id=$1 FOR UPDATE OF r`, regID).Scan(&st.Status, &st.EventStart); err != nil {
+			return err
+		}
+		if ok, why := CanCancel(st, now, false); !ok {
+			return httpx.NewError(409, "cannot_cancel", why)
+		}
+		var captured float64
+		if err := tx.QueryRow(ctx, `SELECT COALESCE(sum(amount),0) FROM payments WHERE registration_id=$1 AND status='success'`,
+			regID).Scan(&captured); err != nil {
+			return err
+		}
+		out.RefundStatus, out.RefundAmount = RefundFor(captured)
+		if err := tx.QueryRow(ctx, `
+			UPDATE registrations SET status='cancelled', cancelled_at=now(), cancelled_by='family',
+			       cancel_reason=$2, cancel_note=$3, refund_status=$4, refund_amount=$5, updated_at=now()
+			WHERE id=$1 RETURNING status, cancelled_at`,
+			regID, req.Reason, req.Note, out.RefundStatus, out.RefundAmount).Scan(&out.Status, &out.CancelledAt); err != nil {
+			return err
+		}
+		_, err := tx.Exec(ctx, `UPDATE entries SET status='cancelled', updated_at=now() WHERE registration_id=$1 AND status='active'`, regID)
+		return err
+	})
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
 }
 
 type pgDraftStore struct {

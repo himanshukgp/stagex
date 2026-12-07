@@ -41,6 +41,9 @@ func (s participantService) list(ctx context.Context, adminID string) ([]EventPa
 		JOIN event_categories ec ON ec.id = en.event_category_id
 		JOIN admin_categories c ON c.id = ec.category_id
 		WHERE e.created_by = $1
+		  -- participants are paid entries (cancelled ones stay listed as such);
+		  -- unpaid drafts are a checkout in progress, not a participant
+		  AND r.status IN ('paid','cancelled')
 		ORDER BY e.name, p.name`, adminID)
 	if err != nil {
 		return nil, err
@@ -113,7 +116,7 @@ func registerDashboard(mux *http.ServeMux, pool *pgxpool.Pool, guard func(http.H
 		err := pool.QueryRow(r.Context(), `
 			SELECT (SELECT COUNT(*) FROM events WHERE created_by=$1),
 			       (SELECT COUNT(*) FROM events WHERE created_by=$1 AND status IN ('open','live','completed')),
-			       (SELECT COUNT(*) FROM registrations r JOIN events e ON e.id=r.event_id WHERE e.created_by=$1),
+			       (SELECT COUNT(*) FROM registrations r JOIN events e ON e.id=r.event_id WHERE e.created_by=$1 AND r.status='paid'),
 			       (SELECT COALESCE(SUM(r.total),0) FROM registrations r JOIN events e ON e.id=r.event_id WHERE e.created_by=$1 AND r.status='paid')`,
 			id.AdminID).Scan(&d.Events, &d.Published, &d.Registrations, &d.Revenue)
 		respond(w, d, err)

@@ -45,7 +45,7 @@ func (s reportService) gather(ctx context.Context, adminID, eventID string) (*re
 		JOIN families f ON f.id = p.family_id
 		JOIN event_categories ec ON ec.id = en.event_category_id
 		JOIN admin_categories c ON c.id = ec.category_id
-		WHERE r.event_id=$1 ORDER BY p.name`, eventID)
+		WHERE r.event_id=$1 AND r.status IN ('paid','cancelled') ORDER BY p.name`, eventID)
 	if err != nil {
 		return nil, err
 	}

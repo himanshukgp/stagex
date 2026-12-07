@@ -87,7 +87,7 @@ func (s certService) issue(ctx context.Context, adminID, eventID string, req iss
 		JOIN registrations r ON r.id = en.registration_id
 		JOIN event_categories ec ON ec.id = en.event_category_id
 		JOIN admin_categories c ON c.id = ec.category_id
-		WHERE en.person_id=$1 AND r.event_id=$2 LIMIT 1`, req.PersonID, eventID).Scan(&derivedCategory)
+		WHERE en.person_id=$1 AND r.event_id=$2 AND r.status='paid' AND en.status='active' LIMIT 1`, req.PersonID, eventID).Scan(&derivedCategory)
 	if err == pgx.ErrNoRows {
 		return nil, httpx.ErrBadRequest("that participant is not registered in this event")
 	}

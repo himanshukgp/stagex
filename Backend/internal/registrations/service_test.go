@@ -69,6 +69,7 @@ type fakeRepo struct {
 	taken     map[[2]string]bool // person|category pairs already registered
 	room      int                // places left; 0 = unlimited
 	inserts   int
+	cancelled []CancelRequest
 }
 
 func (f *fakeRepo) LoadEntryContext(_ context.Context, _, personID, ecID string) (*entryContext, error) {
@@ -78,6 +79,10 @@ func (f *fakeRepo) WithEventLock(_ context.Context, _, _ string, fn func(DraftSt
 	return fn(fakeStore{f})
 }
 func (f *fakeRepo) Discard(context.Context, string, string) (string, error) { return "discarded", nil }
+func (f *fakeRepo) Cancel(_ context.Context, _, regID string, req CancelRequest, _ time.Time) (*Cancellation, error) {
+	f.cancelled = append(f.cancelled, req)
+	return &Cancellation{RegistrationID: regID, Status: "cancelled"}, nil
+}
 func (f *fakeRepo) ActiveDrafts(context.Context) ([]Registration, error) {
 	return append([]Registration(nil), f.drafts...), nil
 }

@@ -9,6 +9,7 @@ import OpsParticipantsPage from "./pages/ops/OpsParticipantsPage";
 import SeatMapsPage from "./pages/ops/SeatMapsPage";
 import SeatMapDesigner from "./pages/ops/SeatMapDesigner";
 import TicketSalesPage from "./pages/ops/TicketSalesPage";
+import RefundsPage from "./pages/ops/RefundsPage";
 import SeatOccupancyPage from "./pages/ops/SeatOccupancyPage";
 import {
   EventTypesPage, AgeBandsPage, TaxonomyPage, CouponsPage, HallsPage, JudgesPage, SponsorsPage, CrewPoolPage, VendorsPage,
@@ -65,6 +66,7 @@ export default function App() {
                 <Route path="events" element={<OpsEventsPage />} />
                 <Route path="participants" element={<OpsParticipantsPage />} />
                 <Route path="ticket-sales" element={<TicketSalesPage />} />
+                <Route path="refunds" element={<RefundsPage />} />
                 {/* Seat-by-seat occupancy + the seat-reservation report. */}
                 <Route path="events/:eventId/seats" element={<SeatOccupancyPage />} />
                 <Route path="*" element={<Navigate to="/ops" replace />} />

@@ -6,6 +6,7 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/iig/stagex/adminbackend/internal/platform/finance"
 	"github.com/iig/stagex/adminbackend/internal/platform/httpx"
 )
 
@@ -38,7 +39,7 @@ func (s oversightService) listEvents(ctx context.Context) ([]EventRow, error) {
 		SELECT e.id, e.name, e.city, e.status, e.fee,
 		       (SELECT cap.slots_filled FROM v_event_capacity cap WHERE cap.event_id = e.id), e.slots_total,
 		       COALESCE(au.name,'—'),
-		       (SELECT COUNT(*) FROM registrations r WHERE r.event_id = e.id)
+		       (SELECT COUNT(*) FROM registrations r WHERE r.event_id = e.id AND r.status = 'paid')
 		FROM events e
 		LEFT JOIN admin_users au ON au.id = e.created_by
 		ORDER BY e.start_date DESC`)
@@ -71,14 +72,21 @@ func (s oversightService) updateEvent(ctx context.Context, id string, u eventUpd
 	return nil
 }
 
-// deleteEvent force-removes an event and every dependent record in one
-// transaction — Ops delete is unrestricted per the requirement.
+// deleteEvent removes an event and its dependent records in one transaction.
+// Ops delete is otherwise unrestricted, but never erases money records
+// (finance.GuardEventDeletion).
 func (s oversightService) deleteEvent(ctx context.Context, id string) error {
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback(ctx) //nolint:errcheck
+	if _, err := tx.Exec(ctx, `SELECT id FROM events WHERE id=$1 FOR UPDATE`, id); err != nil {
+		return err
+	}
+	if err := finance.GuardEventDeletion(ctx, tx, id); err != nil {
+		return err
+	}
 	stmts := []string{
 		`DELETE FROM entries WHERE registration_id IN (SELECT id FROM registrations WHERE event_id=$1)`,
 		`DELETE FROM payments WHERE registration_id IN (SELECT id FROM registrations WHERE event_id=$1)`,
@@ -108,7 +116,7 @@ func (s oversightService) dashboard(ctx context.Context) (Dashboard, error) {
 	var d Dashboard
 	err := s.pool.QueryRow(ctx, `
 		SELECT (SELECT COUNT(*) FROM events),
-		       (SELECT COUNT(*) FROM registrations),
+		       (SELECT COUNT(*) FROM registrations WHERE status='paid'),
 		       (SELECT COUNT(*) FROM people WHERE deleted_at IS NULL),
 		       (SELECT COALESCE(SUM(total),0) FROM registrations WHERE status='paid')`).
 		Scan(&d.Events, &d.Registrations, &d.Participants, &d.Revenue)

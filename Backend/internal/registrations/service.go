@@ -129,6 +129,20 @@ func (s *Service) Discard(ctx context.Context, familyID, regID string) (string, 
 	return s.repo.Discard(ctx, familyID, regID)
 }
 
+// Cancel cancels the family's paid registration (see cancel.go for the
+// provisional policy). Like Discard it works while collections are closed:
+// giving a place back is never a purchase.
+func (s *Service) Cancel(ctx context.Context, familyID, regID string, req CancelRequest) (*Cancellation, error) {
+	if !uuidPattern.MatchString(regID) {
+		return nil, httpx.ErrNotFound("registration not found")
+	}
+	req, err := ValidateCancelRequest(req)
+	if err != nil {
+		return nil, err
+	}
+	return s.repo.Cancel(ctx, familyID, regID, req, s.now())
+}
+
 var uuidPattern = regexp.MustCompile(`^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$`)
 
 // sameSelection reports whether an existing draft is exactly what the family

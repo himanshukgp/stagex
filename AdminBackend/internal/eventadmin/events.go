@@ -15,6 +15,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/iig/stagex/adminbackend/internal/platform/auth"
+	"github.com/iig/stagex/adminbackend/internal/platform/finance"
 	"github.com/iig/stagex/adminbackend/internal/platform/httpx"
 )
 
@@ -85,7 +86,7 @@ func (s eventService) listMine(ctx context.Context, adminID string) ([]Event, er
 		       (SELECT cap.slots_filled FROM v_event_capacity cap WHERE cap.event_id = e.id),
 		       e.start_date, e.end_date, e.status, e.cover_gradient,
 		       COALESCE(e.rounds_detail,'[]'), COALESCE(e.rubric,'[]'), COALESCE(e.judge_ids,'[]'),
-		       (SELECT COUNT(*) FROM registrations r WHERE r.event_id = e.id)
+		       (SELECT COUNT(*) FROM registrations r WHERE r.event_id = e.id AND r.status = 'paid')
 		FROM events e WHERE e.created_by = $1 ORDER BY e.start_date DESC`, adminID)
 	if err != nil {
 		return nil, err
@@ -205,6 +206,14 @@ func (s eventService) del(ctx context.Context, adminID, id string) error {
 		return err
 	}
 	defer tx.Rollback(ctx) //nolint:errcheck
+	// Never erase money records; an event that took payments is unpublished,
+	// not deleted.
+	if _, err := tx.Exec(ctx, `SELECT id FROM events WHERE id=$1 FOR UPDATE`, id); err != nil {
+		return err
+	}
+	if err := finance.GuardEventDeletion(ctx, tx, id); err != nil {
+		return err
+	}
 	for _, q := range []string{
 		`DELETE FROM entries WHERE registration_id IN (SELECT id FROM registrations WHERE event_id=$1)`,
 		`DELETE FROM payments WHERE registration_id IN (SELECT id FROM registrations WHERE event_id=$1)`,

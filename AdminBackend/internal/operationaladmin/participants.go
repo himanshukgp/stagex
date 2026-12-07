@@ -2,6 +2,7 @@ package operationaladmin
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"time"
 
@@ -72,24 +73,40 @@ func (s participantService) update(ctx context.Context, id string, u participant
 	return nil
 }
 
-// del force-removes a participant and their entries/certificates in a
-// transaction — Ops has no restriction (per the requirement).
+// del removes a participant the way the family's own removal does (migration
+// 004): the person is marked deleted and hidden, while their entries,
+// certificates and the payments behind them stay as history. It used to
+// hard-delete entries, which erased paid places with no refund record (gap
+// analysis #6).
+//
+// A person still entered in an event that has not ended is refused (409
+// participant_has_entries): cancel that registration first, so the place is
+// released and the refund owed is tracked.
 func (s participantService) del(ctx context.Context, id string) error {
-	tx, err := s.pool.Begin(ctx)
-	if err != nil {
+	if !isUUID(id) {
+		return httpx.ErrNotFound("participant not found")
+	}
+	var exists bool
+	var live int
+	if err := s.pool.QueryRow(ctx, `
+		SELECT EXISTS (SELECT 1 FROM people WHERE id=$1),
+		       (SELECT count(*) FROM entries en
+		        JOIN registrations r ON r.id = en.registration_id
+		        JOIN events e ON e.id = r.event_id
+		        WHERE en.person_id = $1 AND en.status = 'active' AND e.end_date >= current_date
+		          AND (r.status = 'paid' OR (r.status IN ('pending','held') AND r.expires_at > now())))`,
+		id).Scan(&exists, &live); err != nil {
 		return err
 	}
-	defer tx.Rollback(ctx) //nolint:errcheck
-	for _, q := range []string{
-		`DELETE FROM entries WHERE person_id=$1`,
-		`DELETE FROM certificates WHERE person_id=$1`,
-		`DELETE FROM people WHERE id=$1`,
-	} {
-		if _, err := tx.Exec(ctx, q, id); err != nil {
-			return err
-		}
+	if !exists {
+		return httpx.ErrNotFound("participant not found")
 	}
-	return tx.Commit(ctx)
+	if live > 0 {
+		return httpx.NewError(http.StatusConflict, "participant_has_entries", fmt.Sprintf(
+			"this participant holds %d entr(ies) in events that have not ended; cancel those registrations first so places are released and refunds tracked", live))
+	}
+	_, err := s.pool.Exec(ctx, `UPDATE people SET deleted_at = COALESCE(deleted_at, now()), updated_at = now() WHERE id=$1`, id)
+	return err
 }
 
 func registerParticipants(mux *http.ServeMux, pool *pgxpool.Pool, guard func(http.Handler) http.Handler) {
@@ -129,6 +146,7 @@ func RegisterRoutes(mux *http.ServeMux, pool *pgxpool.Pool, guard func(http.Hand
 	registerCrewPool(mux, pool, guard)
 	registerEventOps(mux, pool, guard)
 	registerVenue(mux, pool, guard)
+	registerRegistrationRefunds(mux, pool, guard)
 	registerVendors(mux, pool, guard)
 	registerPartners(mux, pool, guard)
 	registerOpsReport(mux, pool, guard)

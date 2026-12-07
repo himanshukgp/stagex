@@ -1,0 +1,104 @@
+package registrations
+
+import (
+	"strings"
+	"time"
+
+	"github.com/iig/stagex/backend/internal/platform/httpx"
+	"github.com/iig/stagex/backend/internal/tickets"
+)
+
+// Registration cancellation: the rules, free of I/O (gap analysis #6).
+//
+// PROVISIONAL POLICY, pending the merchant's written cancellation and refund
+// policy (launch plan, merchant-facing pages). Until Operations signs it off
+// the rules deliberately mirror ticket bookings:
+//
+//   - only a PAID registration is cancelled (an unpaid draft is discarded);
+//   - the whole registration is cancelled: no partial (per-participant)
+//     cancellation is offered;
+//   - a family may cancel until the START of the event's first day
+//     (tickets.EventNotStarted, the same cut-off ticket buyers get);
+//   - the refund owed is everything captured for the registration, settled by
+//     hand and recorded by Ops (refund_status pending_offline -> completed).
+//
+// Changing the cut-off or the refund amount is a policy decision for the
+// owner; it belongs here and nowhere else.
+
+// CancellationReasons is the closed set a family or Ops may choose from, so
+// "why do people cancel?" stays reportable. The note carries the detail.
+var CancellationReasons = map[string]string{
+	"change_of_plan":         "Change of plan",
+	"unable_to_attend":       "Unable to attend",
+	"health_or_travel":       "Health or travel issue",
+	"duplicate_registration": "Registered twice by mistake",
+	"other":                  "Other",
+}
+
+// CancelRequest is the body of a cancellation.
+type CancelRequest struct {
+	Reason string `json:"reason"`
+	Note   string `json:"note"`
+}
+
+// CancelState is what cancellation is judged from.
+type CancelState struct {
+	Status     string    // registrations.status
+	EventStart time.Time // events.start_date
+}
+
+// Cancellation is the outcome reported back to the caller.
+type Cancellation struct {
+	RegistrationID string    `json:"registrationId"`
+	Status         string    `json:"status"`
+	CancelledAt    time.Time `json:"cancelledAt"`
+	RefundStatus   string    `json:"refundStatus"`
+	RefundAmount   float64   `json:"refundAmount"`
+}
+
+// CanCancel reports whether the family may cancel now, with the reason it may
+// not. Ops cancellation skips the cut-off but not the status rule.
+func CanCancel(st CancelState, now time.Time, byOps bool) (bool, string) {
+	switch st.Status {
+	case "paid":
+	case "cancelled":
+		return false, "this registration is already cancelled"
+	case "pending", "held":
+		return false, "this registration is not paid yet; discard it instead"
+	case "discarded":
+		return false, "this registration was discarded"
+	default:
+		return false, "this registration cannot be cancelled"
+	}
+	if !byOps && !tickets.EventNotStarted(st.EventStart, now) {
+		return false, "the event has started; registrations can no longer be cancelled"
+	}
+	return true, ""
+}
+
+// ValidateCancelRequest checks and normalises the reason and note.
+func ValidateCancelRequest(req CancelRequest) (CancelRequest, error) {
+	req.Reason = strings.TrimSpace(req.Reason)
+	req.Note = strings.TrimSpace(req.Note)
+	if req.Reason == "" {
+		return req, httpx.ErrBadRequest("a cancellation reason is required")
+	}
+	if _, ok := CancellationReasons[req.Reason]; !ok {
+		return req, httpx.ErrBadRequest("unknown cancellation reason: " + req.Reason)
+	}
+	if req.Reason == "other" && req.Note == "" {
+		return req, httpx.ErrBadRequest(`please describe the reason when choosing "Other"`)
+	}
+	if len(req.Note) > 500 {
+		return req, httpx.ErrBadRequest("the cancellation note is too long (max 500 characters)")
+	}
+	return req, nil
+}
+
+// RefundFor is the provisional refund rule: everything captured is owed back.
+func RefundFor(captured float64) (status string, amount float64) {
+	if captured <= 0 {
+		return "not_applicable", 0
+	}
+	return "pending_offline", round2(captured)
+}

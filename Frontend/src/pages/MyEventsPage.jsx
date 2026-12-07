@@ -16,6 +16,12 @@ export default function MyEventsPage() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   const [busyId, setBusyId] = useState("");
+  const [notice, setNotice] = useState("");
+  // Cancellation of a paid registration (gap #6): reasons come from the server.
+  const [reasons, setReasons] = useState([]);
+  const [cancelling, setCancelling] = useState(null);
+  const [reason, setReason] = useState("");
+  const [note, setNote] = useState("");
 
   const { pageItems, page, setPage, totalPages } = usePaged(items, 6);
 
@@ -51,6 +57,39 @@ export default function MyEventsPage() {
     }
   };
 
+  const openCancel = async (r) => {
+    setError("");
+    setNotice("");
+    setReason("");
+    setNote("");
+    setCancelling(r);
+    if (reasons.length === 0) {
+      try {
+        setReasons((await registrationsApi.cancellationReasons()) || []);
+      } catch (e) {
+        setError(e.message);
+      }
+    }
+  };
+
+  const submitCancel = async () => {
+    const r = cancelling;
+    setBusyId(r.registrationId);
+    setError("");
+    try {
+      const res = await registrationsApi.cancel(r.registrationId, reason, note);
+      setCancelling(null);
+      setNotice(res.refundStatus === "pending_offline"
+        ? `Registration for ${r.eventName} cancelled. A refund of ₹${res.refundAmount} will be processed offline by our team; this page shows when it is done.`
+        : `Registration for ${r.eventName} cancelled.`);
+      await load();
+    } catch (e) {
+      setError(e.message);
+    } finally {
+      setBusyId("");
+    }
+  };
+
   if (loading) return <Spinner />;
 
   return (
@@ -60,6 +99,7 @@ export default function MyEventsPage() {
         <p className="muted">Everything your family has registered for.</p>
       </div>
       <Alert>{error}</Alert>
+      {notice && <div className="alert ok">{notice}</div>}
 
       {notes.length > 0 && (
         <Panel title="🔔 Notifications">
@@ -102,6 +142,46 @@ export default function MyEventsPage() {
                       Discard
                     </Button>
                   )}
+                </div>
+              )}
+              {view.refund && (
+                <div className="muted mb" style={{ fontSize: ".82rem" }}>{view.refund}</div>
+              )}
+              {view.canCancel && cancelling?.registrationId !== r.registrationId && (
+                <div className="row mb" style={{ gap: 8 }}>
+                  <Button variant="o" size="sm" onClick={() => openCancel(r)}>Cancel registration</Button>
+                </div>
+              )}
+              {view.cannotCancelWhy && (
+                <div className="muted mb" style={{ fontSize: ".75rem" }}>Cancellation closed: {view.cannotCancelWhy}.</div>
+              )}
+              {cancelling?.registrationId === r.registrationId && (
+                <div className="alert mb" style={{ background: "#fff", border: "1.5px solid var(--line)" }}>
+                  <p className="muted" style={{ fontSize: ".8rem", marginBottom: 12 }}>
+                    Cancel all {r.entries.length} entr{r.entries.length === 1 ? "y" : "ies"} for <b>{r.eventName}</b>{" "}
+                    (₹{r.total} paid)? The places are released at once. Any refund is processed{" "}
+                    <b>offline by our team</b>; it is not returned automatically to your payment method.
+                  </p>
+                  <div className="f">
+                    <select className={reason ? "filled" : ""} value={reason} onChange={(e) => setReason(e.target.value)}>
+                      <option value="" disabled hidden></option>
+                      {reasons.map((x) => <option key={x.code} value={x.code}>{x.label}</option>)}
+                    </select>
+                    <label>Why are you cancelling?</label>
+                  </div>
+                  <div className="f mt">
+                    <textarea placeholder=" " rows={3} value={note} onChange={(e) => setNote(e.target.value)} />
+                    <label>{reason === "other" ? "Please describe (required)" : "Anything to add? (optional)"}</label>
+                  </div>
+                  <div className="row mt" style={{ gap: 8 }}>
+                    <Button onClick={submitCancel}
+                      disabled={busyId === r.registrationId || !reason || (reason === "other" && !note.trim())}>
+                      {busyId === r.registrationId ? "Cancelling…" : "Confirm cancellation"}
+                    </Button>
+                    <Button variant="o" onClick={() => setCancelling(null)} disabled={busyId === r.registrationId}>
+                      Keep my registration
+                    </Button>
+                  </div>
                 </div>
               )}
               {r.entries.map((en) => (

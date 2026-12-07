@@ -278,6 +278,39 @@ paths:
         "200": { description: "{id, status: discarded}" }
         "404": { description: Not this family's registration }
         "409": { description: "not_a_draft — paid or cancelled registrations cannot be discarded" }
+  /api/registrations/{id}/cancel:
+    post:
+      tags: [Registrations]
+      security: [{ bearerAuth: [] }]
+      summary: >
+        Cancel a PAID registration (all its entries). Allowed until the start of the
+        event's first day (provisional policy). Releases the places once and records
+        the refund owed (everything captured), settled offline by Ops. Works while
+        sales are closed.
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [reason]
+              properties:
+                reason: { type: string, description: "a code from /api/registrations/cancellation-reasons" }
+                note: { type: string, description: "required when reason is 'other'; max 500" }
+      responses:
+        "200": { description: "{registrationId, status: cancelled, cancelledAt, refundStatus: pending_offline|not_applicable, refundAmount}" }
+        "400": { description: Missing or unknown reason }
+        "404": { description: Not this family's registration }
+        "409": { description: "cannot_cancel — already cancelled, unpaid draft, or the event has started" }
+  /api/registrations/cancellation-reasons:
+    get:
+      tags: [Registrations]
+      security: [{ bearerAuth: [] }]
+      summary: The closed set of cancellation reasons
+      responses:
+        "200": { description: "[{code, label}]" }
   /api/registrations/quote:
     post:
       tags: [Registrations]

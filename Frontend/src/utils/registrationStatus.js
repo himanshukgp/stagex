@@ -34,12 +34,30 @@ export function describeRegistration(r) {
   return {
     ...view,
     amount,
+    refund: describeRefund(r.cancellation),
+    // Decided by the server (cut-off, paid status); only rendered here.
+    canCancel: r.status === "paid" && !!r.canCancel,
+    cannotCancelWhy: r.status === "paid" && !r.canCancel ? r.cannotCancelWhy || "" : "",
     // An expired draft can be started again with the same selection; the
     // server re-checks eligibility and capacity as for any new registration.
     canResume: draft || r.status === "expired",
     resumeLabel: draft ? "Complete payment" : "Register again",
     canDiscard: draft || r.status === "expired",
   };
+}
+
+/**
+ * describeRefund words a cancelled registration's refund, exactly as Ops last
+ * recorded it: owed until Ops marks it refunded with a reference.
+ * @returns {string} "" when there is nothing to say
+ */
+export function describeRefund(c) {
+  if (!c) return "";
+  const who = c.cancelledBy === "family" ? "You cancelled" : "Cancelled by StageX";
+  const why = c.reasonLabel ? ` (${c.reasonLabel})` : "";
+  if (c.refundStatus === "pending_offline") return `${who}${why}. Refund of ₹${c.refundAmount} is being processed.`;
+  if (c.refundStatus === "completed") return `${who}${why}. ₹${c.refundAmount} refunded${c.refundRef ? ` · ref ${c.refundRef}` : ""}.`;
+  return `${who}${why}. No payment was taken, so no refund is due.`;
 }
 
 /**

@@ -159,7 +159,7 @@ func (s eventOpsService) pnl(ctx context.Context, eventID string) (*PnL, error) 
 			(SELECT COALESCE(SUM(total),0) FROM registrations WHERE event_id=$1 AND status='paid'),
 			(SELECT COALESCE(SUM(cost),0) FROM admin_event_sponsors WHERE event_id=$1),
 			(SELECT COALESCE(SUM(cost),0) FROM admin_event_vendors WHERE event_id=$1),
-			(SELECT COUNT(*) FROM entries en JOIN registrations r ON r.id=en.registration_id WHERE r.event_id=$1),
+			(SELECT COUNT(*) FROM entries en JOIN registrations r ON r.id=en.registration_id WHERE r.event_id=$1 AND r.status='paid' AND en.status='active'),
 			(SELECT COALESCE(SUM(cost),0) FROM admin_event_crew WHERE event_id=$1),
 			(SELECT COALESCE(SUM(amount),0) FROM admin_event_expenses WHERE event_id=$1),
 			(SELECT COALESCE(h.base_rate,0) FROM events e LEFT JOIN admin_halls h ON h.id=e.hall_id WHERE e.id=$1)`,

@@ -12,30 +12,50 @@ import (
 
 	platauth "github.com/iig/stagex/backend/internal/platform/auth"
 	"github.com/iig/stagex/backend/internal/platform/httpx"
+	"github.com/iig/stagex/backend/internal/registrations"
 )
 
 // RegisteredEvent is one event the family has registered for.
 type RegisteredEvent struct {
-	RegistrationID string       `json:"registrationId"`
-	EventID        string       `json:"eventId"`
-	EventName      string       `json:"eventName"`
-	City           string       `json:"city"`
-	StartDate      time.Time    `json:"startDate"`
+	RegistrationID string    `json:"registrationId"`
+	EventID        string    `json:"eventId"`
+	EventName      string    `json:"eventName"`
+	City           string    `json:"city"`
+	StartDate      time.Time `json:"startDate"`
 	// Status is the registration's real state: pending (an unpaid draft,
 	// payable until ExpiresAt), expired (a draft whose deadline passed), paid
 	// or cancelled. Discarded drafts are not listed at all.
-	Status         string       `json:"status"`
-	ExpiresAt      *time.Time   `json:"expiresAt,omitempty"`
-	EventStatus    string       `json:"eventStatus"`
-	Total          float64      `json:"total"`
+	Status      string     `json:"status"`
+	ExpiresAt   *time.Time `json:"expiresAt,omitempty"`
+	EventStatus string     `json:"eventStatus"`
+	Total       float64    `json:"total"`
 	// CouponCode, with each entry's person and category, lets the client
 	// resume a draft by asking for the same selection again (the server then
 	// returns the same draft and its open payment order).
-	CouponCode     string       `json:"couponCode,omitempty"`
-	Entries        []EntryBrief `json:"entries"`
-	Media          []MediaItem  `json:"media"`        // photos/videos from the Event Admin
-	Winners        []Winner     `json:"winners"`      // event-wide podium
-	Certificates   []CertItem   `json:"certificates"` // the family's own certificates
+	CouponCode string `json:"couponCode,omitempty"`
+	// CanCancel / CannotCancelWhy are decided by the server
+	// (registrations.CanCancel); the client only renders them.
+	CanCancel       bool          `json:"canCancel"`
+	CannotCancelWhy string        `json:"cannotCancelWhy,omitempty"`
+	Cancellation    *Cancellation `json:"cancellation,omitempty"`
+	Entries         []EntryBrief  `json:"entries"`
+	Media           []MediaItem   `json:"media"`        // photos/videos from the Event Admin
+	Winners         []Winner      `json:"winners"`      // event-wide podium
+	Certificates    []CertItem    `json:"certificates"` // the family's own certificates
+}
+
+// Cancellation is what the family sees of a cancelled registration: when,
+// why, and where its refund stands (pending_offline until Ops records it,
+// then completed with the reference).
+type Cancellation struct {
+	CancelledAt  *time.Time `json:"cancelledAt,omitempty"`
+	CancelledBy  string     `json:"cancelledBy"` // "family" or "ops"
+	Reason       string     `json:"reason"`
+	ReasonLabel  string     `json:"reasonLabel"`
+	RefundStatus string     `json:"refundStatus"`
+	RefundAmount float64    `json:"refundAmount"`
+	RefundRef    string     `json:"refundRef,omitempty"`
+	RefundedAt   *time.Time `json:"refundedAt,omitempty"`
 }
 
 // MediaItem is a photo/video the Event Admin uploaded for the event.
@@ -63,11 +83,11 @@ type EntryBrief struct {
 	EntryID         string `json:"entryId"`
 	PersonID        string `json:"personId"`
 	EventCategoryID string `json:"eventCategoryId"`
-	PersonName   string `json:"personName"`
-	CategoryName string `json:"categoryName"`
-	EntryCode    string `json:"entryCode"`
-	Note         string `json:"note,omitempty"`
-	PhotoURL     string `json:"eventPhotoUrl,omitempty"`
+	PersonName      string `json:"personName"`
+	CategoryName    string `json:"categoryName"`
+	EntryCode       string `json:"entryCode"`
+	Note            string `json:"note,omitempty"`
+	PhotoURL        string `json:"eventPhotoUrl,omitempty"`
 }
 
 // Service reads the family's registrations.
@@ -79,13 +99,16 @@ func NewService(pool *pgxpool.Pool) *Service { return &Service{pool: pool} }
 // List returns every registration for the family, newest first, each with its
 // entries attached.
 func (s *Service) List(ctx context.Context, familyID string) ([]RegisteredEvent, error) {
+	now := time.Now()
 	rows, err := s.pool.Query(ctx, `
 		SELECT r.id, e.id, e.name, e.city, e.start_date,
 		       CASE WHEN r.status IN ('pending','held')
 		            THEN CASE WHEN COALESCE(r.expires_at > now(), false) THEN 'pending' ELSE 'expired' END
 		            ELSE r.status END,
 		       CASE WHEN r.status IN ('pending','held') THEN r.expires_at END,
-		       e.status, r.total, COALESCE(r.coupon_code,'')
+		       e.status, r.total, COALESCE(r.coupon_code,''),
+		       r.status, r.cancelled_at, r.cancelled_by, r.cancel_reason,
+		       r.refund_status, r.refund_amount, r.refund_ref, r.refunded_at
 		FROM registrations r
 		JOIN events e ON e.id = r.event_id
 		WHERE r.family_id = $1 AND r.status <> 'discarded'
@@ -100,9 +123,24 @@ func (s *Service) List(ctx context.Context, familyID string) ([]RegisteredEvent,
 	eventIndex := map[string][]int{} // eventID -> positions in out
 	for rows.Next() {
 		var re RegisteredEvent
+		var rawStatus string
+		var c Cancellation
 		if err := rows.Scan(&re.RegistrationID, &re.EventID, &re.EventName, &re.City,
-			&re.StartDate, &re.Status, &re.ExpiresAt, &re.EventStatus, &re.Total, &re.CouponCode); err != nil {
+			&re.StartDate, &re.Status, &re.ExpiresAt, &re.EventStatus, &re.Total, &re.CouponCode,
+			&rawStatus, &c.CancelledAt, &c.CancelledBy, &c.Reason,
+			&c.RefundStatus, &c.RefundAmount, &c.RefundRef, &c.RefundedAt); err != nil {
 			return nil, err
+		}
+		ok, why := registrations.CanCancel(registrations.CancelState{Status: rawStatus, EventStart: re.StartDate}, now, false)
+		if re.Status == "paid" {
+			re.CanCancel, re.CannotCancelWhy = ok, why
+		}
+		if rawStatus == "cancelled" {
+			if c.CancelledBy != "family" && c.CancelledBy != "" {
+				c.CancelledBy = "ops" // never show an admin's email to families
+			}
+			c.ReasonLabel = registrations.CancellationReasons[c.Reason]
+			re.Cancellation = &c
 		}
 		re.Entries = []EntryBrief{}
 		re.Media = []MediaItem{}
