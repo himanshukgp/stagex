@@ -232,6 +232,24 @@ Checkpoint 2 remains open (merchant Test Mode evidence for both purchases; owner
 - [ ] Publish the approved launch catalogue with organizer, date, location or online format, eligibility, registration fee, seat prices and total charges. Keep test fixtures isolated. Walk a reviewer from discovery through both summaries while public collections are closed.
 - [ ] **Pass when** direct links and refresh work signed out on mobile and desktop, pricing matches server totals, support is reachable, a fresh family can sign up and recover access, and the merchant approves the displayed policies. Run both Go suites, both frontend builds, participant frontend tests and relevant booking/admin smoke scripts. Attach a disposition for every original report ID, including B2/A4 from checkout and A6 tracked in checkpoint 5.
 
+### Checkpoint 4 record
+
+**Status: started (2026-12-07).** Only the items that need no owner input have been worked.
+
+#### #1 logout and expired sessions (participant app): implemented, browser check pending
+
+Reproduced from code: the avatar logged out on first tap (hover tooltip only), and `theme.css` hides `.tabs` below 900px, so **phones had no navigation at all**; `api/client.js` ignored 401. Now the avatar opens an account menu (name, phone, the navigation on phones, explicit Log out; closes on navigation, outside tap or Escape). A 401 on an authenticated, non-`/api/auth/` call clears the token and dispatches `stagex:session-expired`. `AuthContext` forgets the family, so protected routes redirect to `/auth`, which shows "Your session has expired". A wrong-password 401 changes nothing. The JWT middleware returns 401 for missing, invalid or expired tokens (`Backend/internal/platform/auth`).
+
+| Run | Result |
+|---|---|
+| New `test/session-expiry.test.js` (authenticated 401 → token removed, 1 event, `session_expired`; login 401 with a token stored → server message, token kept; signed-out 401 → no event; 403 is not expiry) | PASS; `npm --prefix Frontend test` 20/20, 0 skipped (not run against the old client, which had no 401 branch at all) |
+| `npm --prefix Frontend run build` | OK |
+| Browser check at phone width (menu navigation, Log out, expiry redirect) | **not yet run**: in the same walkthrough as checkpoint 3 |
+
+Not changed: the JWT lifetime is still 30 days with no server-side revocation (the report's third point; a lifetime or refresh-token change is a product decision, owner: engineering lead). **AdminFrontend** `api/client.js` has the same missing 401 handling; it is outside #1 as written and is the next small engineering item.
+
+**Next independent items:** rate limits on auth, OTP, registration and hold paths (A7); confirm production never returns dev OTPs (A5); port the `AdminBackend/scripts` PowerShell smoke scripts. **Blocked on the owner:** policy texts and merchant identity for the public pages, and the launch catalogue (checkpoint 3 slice 5).
+
 ## Checkpoint 5 — Deploy stagex.ai and hand off for review
 
 - [ ] Before domain handover, compare the intended hosting target with deploy/docker-compose.prod.yml and both deploy/nginx configs. Prepare the release revision, migration order, persistent media, health checks, monitoring, backups and schema-compatible rollback. Rehearse restore and rollback on disposable infrastructure.
