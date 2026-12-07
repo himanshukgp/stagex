@@ -1,7 +1,11 @@
 package registrations
 
 import (
+	"errors"
+
 	"context"
+	"github.com/iig/stagex/backend/internal/platform/httpx"
+	"github.com/iig/stagex/backend/internal/platform/sales"
 	"testing"
 	"time"
 
@@ -88,6 +92,7 @@ func TestCreateWithCoupon(t *testing.T) {
 		"p2|ec1": {PersonID: "p2", PersonName: "Kabir", PersonDOB: dob(11), EventCatID: "ec1", CategoryName: "Dance", EventID: "evt1", MinAge: 9, MaxAge: 12, Fee: 499},
 	}}
 	svc := NewService(repo, fakeCoupon{discount: 100})
+	svc.UseSales(sales.NewGate(true, "mock"))
 	svc.now = func() time.Time { return fixedNow }
 
 	reg, err := svc.Create(context.Background(), "fam1", createRequest{
@@ -114,6 +119,7 @@ func TestCreateRejectsBadCoupon(t *testing.T) {
 		"p1|ec1": {PersonID: "p1", PersonName: "Diya", PersonDOB: dob(10), EventCatID: "ec1", CategoryName: "Dance", EventID: "evt1", MinAge: 9, MaxAge: 12, Fee: 499},
 	}}
 	svc := NewService(repo, fakeCoupon{})
+	svc.UseSales(sales.NewGate(true, "mock"))
 	svc.now = func() time.Time { return fixedNow }
 	_, err := svc.Create(context.Background(), "fam1", createRequest{
 		EventID:    "evt1",
@@ -127,7 +133,27 @@ func TestCreateRejectsBadCoupon(t *testing.T) {
 
 func TestCreateRequiresEntries(t *testing.T) {
 	svc := NewService(&fakeRepo{ctxs: map[string]*entryContext{}}, fakeCoupon{})
+	svc.UseSales(sales.NewGate(true, "mock"))
 	if _, err := svc.Create(context.Background(), "fam1", createRequest{EventID: "evt1"}); err == nil {
 		t.Fatal("expected error for no entries")
+	}
+}
+
+// With collections closed (the default) nothing is persisted, but Quote prices
+// the same selection exactly as Create would.
+func TestClosedCollectionsQuoteWithoutPersisting(t *testing.T) {
+	repo := &fakeRepo{ctxs: map[string]*entryContext{
+		"p1|ec1": {PersonID: "p1", PersonName: "Diya", PersonDOB: dob(10), EventCatID: "ec1", CategoryName: "Dance", EventID: "evt1", MinAge: 9, MaxAge: 12, Fee: 499},
+	}}
+	svc := NewService(repo, fakeCoupon{discount: 100})
+	svc.now = func() time.Time { return fixedNow }
+	req := createRequest{EventID: "evt1", CouponCode: "GOOD", Entries: []createEntryInput{{PersonID: "p1", EventCategoryID: "ec1"}}}
+	var apiErr *httpx.APIError
+	if _, err := svc.Create(context.Background(), "fam1", req); !errors.As(err, &apiErr) || apiErr.Code != "sales_closed" {
+		t.Fatalf("closed collections created a registration: %v", err)
+	}
+	q, err := svc.Quote(context.Background(), "fam1", req)
+	if err != nil || q.Total != 399 || q.ID != "" || q.Entries[0].EntryCode != "" {
+		t.Fatalf("quote %+v: %v", q, err)
 	}
 }

@@ -34,6 +34,7 @@ import (
 	"github.com/iig/stagex/backend/internal/platform/logger"
 	"github.com/iig/stagex/backend/internal/platform/middleware"
 	"github.com/iig/stagex/backend/internal/platform/razorpay"
+	"github.com/iig/stagex/backend/internal/platform/sales"
 	"github.com/iig/stagex/backend/internal/registrations"
 	"github.com/iig/stagex/backend/internal/tickets"
 )
@@ -99,12 +100,20 @@ func main() {
 	peopleSvc := people.NewService(people.NewPgRepository(pool), cipher)
 	people.RegisterRoutes(mux, people.NewController(peopleSvc), protect)
 
+	// One server-side collections switch for both purchase journeys. Closed by
+	// default (PAYMENT_COLLECTIONS=closed): new purchases are refused while
+	// callbacks, webhooks and reconciliation keep running.
+	salesGate := sales.NewGate(cfg.CollectionsOpen(), cfg.GatewayMode())
+	log.Info("payment collections", "collections", salesGate.Status().Collections, "mode", salesGate.Mode())
+
 	// Registrations (protected) — reuses the coupon service for pricing
 	regSvc := registrations.NewService(registrations.NewPgRepository(pool), couponSvc)
+	regSvc.UseSales(salesGate)
 	registrations.RegisterRoutes(mux, registrations.NewController(regSvc), protect)
 
 	// The default demo uses local payments; both checkout types share one configured gateway.
 	paySvc := payments.NewService(payments.NewPgRepository(pool), payments.MockProvider{})
+	paySvc.UseSales(salesGate)
 	payments.RegisterRoutes(mux, payments.NewController(paySvc), protect)
 
 	// Ticket booking (protected) — seat picker, holds, payment, history and
@@ -115,6 +124,7 @@ func main() {
 		couponAdapter{couponSvc},
 		cfg.SeatHoldTTL, cfg.PaymentGrace,
 	)
+	ticketSvc.UseSales(salesGate)
 	if cfg.PaymentProvider == "razorpay" {
 		gateway := razorpay.NewClient(cfg.RazorpayKeyID, cfg.RazorpayKeySecret, nil)
 		paySvc.UseRazorpay(gateway)

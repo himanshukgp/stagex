@@ -14,6 +14,9 @@ func RegisterRoutes(mux *http.ServeMux, c *Controller, protect func(http.Handler
 	mux.Handle("POST /api/tickets/hold", protect(http.HandlerFunc(c.Hold)))
 	mux.Handle("DELETE /api/tickets/hold/{groupId}", protect(http.HandlerFunc(c.Release)))
 	mux.Handle("GET /api/tickets/hold/{groupId}/quote", protect(http.HandlerFunc(c.Quote)))
+	// Review pricing: the same totals without claiming a seat. Works while
+	// collections are closed.
+	mux.Handle("POST /api/tickets/quote", protect(http.HandlerFunc(c.QuoteSeats)))
 
 	// Booking and payment.
 	mux.Handle("POST /api/tickets/bookings", protect(http.HandlerFunc(c.CreateBooking)))

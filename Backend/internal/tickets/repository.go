@@ -10,6 +10,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/iig/stagex/backend/internal/paymentexceptions"
 	"github.com/iig/stagex/backend/internal/platform/httpx"
 	"github.com/iig/stagex/backend/internal/platform/razorpay"
 )
@@ -412,6 +413,39 @@ func (r *Repository) HoldSeats(ctx context.Context, eventID, familyID string, se
 		return nil, nil, err
 	}
 	return seats, nil, nil
+}
+
+// PriceSeats prices sellable seats of this event's published arrangement with
+// the same COALESCE(seat, zone, 0) rule a hold uses. It reads only: nothing is
+// materialized, locked or claimed.
+func (r *Repository) PriceSeats(ctx context.Context, eventID string, seatIDs []string) ([]SeatPrice, error) {
+	rows, err := r.pool.Query(ctx, `
+		SELECT s.id, s.seat_label, COALESCE(s.price, z.price, 0)
+		FROM admin_hall_seats s
+		JOIN admin_hall_seat_maps m ON m.id = s.seat_map_id AND m.status = 'published'
+		JOIN events e ON e.hall_id = m.hall_id AND e.id = $1
+		LEFT JOIN admin_hall_seat_zones z ON z.id = s.zone_id
+		WHERE s.id = ANY($2::uuid[]) AND s.is_active AND s.kind <> 'house'
+		ORDER BY s.section, s.row_index, s.seat_number`, eventID, seatIDs)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var seats []SeatPrice
+	for rows.Next() {
+		var sp SeatPrice
+		if err = rows.Scan(&sp.SeatID, &sp.SeatLabel, &sp.Price); err != nil {
+			return nil, err
+		}
+		seats = append(seats, sp)
+	}
+	if err = rows.Err(); err != nil {
+		return nil, err
+	}
+	if len(seats) != len(seatIDs) {
+		return nil, httpx.ErrBadRequest("one or more of those seats are not on sale for this event")
+	}
+	return seats, nil
 }
 
 // ReleaseGroup drops a family's hold. Scoped by family so one buyer can never
@@ -844,11 +878,34 @@ func (r *Repository) applyConfirm(ctx context.Context, p bookingPayment, payment
 	if err = tx.QueryRow(ctx, `SELECT COALESCE(payment_id,''),status FROM booking_payments WHERE booking_id=$1 AND provider_ref=$2 FOR UPDATE`, bookingID, providerRef).Scan(&storedPaymentID, &paymentStatus); err != nil {
 		return nil, err
 	}
+	// A verified Razorpay capture is money already taken. Wherever the booking
+	// cannot accept it, it becomes one payment exception (a refund for Ops)
+	// instead of an error — an error would only make Razorpay redeliver the
+	// webhook until it gives up, and the money would be untracked.
+	captured := p.provider == "razorpay" && success && paymentID != ""
+	owedBack := func(reason string) (*ConfirmResult, error) {
+		if err := paymentexceptions.File(ctx, tx, paymentexceptions.Exception{
+			Kind: paymentexceptions.KindBooking, PurchaseID: bookingID, FamilyID: familyID,
+			OrderRef: providerRef, PaymentID: paymentID, Amount: p.amount, Reason: reason,
+		}); err != nil {
+			return nil, err
+		}
+		if err := tx.Commit(ctx); err != nil {
+			return nil, err
+		}
+		return nil, paymentexceptions.ErrRefundDue()
+	}
 	if p.amount != total {
+		if captured && !(paymentStatus == "succeeded" && storedPaymentID == paymentID) {
+			return owedBack(paymentexceptions.ReasonTotalChanged)
+		}
 		return nil, httpx.ErrConflict("payment total changed")
 	}
 	if paymentStatus == "succeeded" {
 		if storedPaymentID != paymentID {
+			if captured {
+				return owedBack(paymentexceptions.ReasonAlreadyPaid)
+			}
 			return nil, httpx.ErrConflict("another payment settled this order")
 		}
 		if err = tx.Commit(ctx); err != nil {
@@ -864,11 +921,20 @@ func (r *Repository) applyConfirm(ctx context.Context, p bookingPayment, payment
 		}
 		return &ConfirmResult{Outcome: outcome, Booking: b}, nil
 	}
-	if paymentStatus != "processing" && !(status == StatusExpired && p.provider == "razorpay" && success) {
-		return nil, httpx.ErrConflict("payment attempt is closed")
-	}
-	if status == StatusCancelled || status == StatusConfirmed {
+	if status == StatusConfirmed || status == StatusCancelled {
+		if captured {
+			if status == StatusConfirmed {
+				return owedBack(paymentexceptions.ReasonAlreadyPaid)
+			}
+			return owedBack(paymentexceptions.ReasonPurchaseClosed)
+		}
 		return nil, httpx.ErrConflict("booking is closed")
+	}
+	if paymentStatus != "processing" && !(status == StatusExpired && captured) {
+		if captured {
+			return owedBack(paymentexceptions.ReasonOrderSuperseded)
+		}
+		return nil, httpx.ErrConflict("payment attempt is closed")
 	}
 	if paymentID != "" {
 		if _, err = tx.Exec(ctx, `UPDATE booking_payments SET payment_id=$2 WHERE provider_ref=$1`, providerRef, paymentID); err != nil {
@@ -956,6 +1022,17 @@ func (r *Repository) applyConfirm(ctx context.Context, p bookingPayment, payment
 		if _, err = tx.Exec(ctx,
 			`UPDATE booking_items SET status='cancelled' WHERE booking_id=$1`, bookingID); err != nil {
 			return nil, err
+		}
+		// The booking's own refund_status drives the Ticket Sales queue; the
+		// exception makes the same money findable by gateway reference.
+		if captured {
+			if err = paymentexceptions.File(ctx, tx, paymentexceptions.Exception{
+				Kind: paymentexceptions.KindBooking, PurchaseID: bookingID, FamilyID: familyID,
+				OrderRef: providerRef, PaymentID: paymentID, Amount: p.amount,
+				Reason: paymentexceptions.ReasonSeatsReleased,
+			}); err != nil {
+				return nil, err
+			}
 		}
 		res.Outcome = "cancelled_refund_due"
 		res.Refund = &plan

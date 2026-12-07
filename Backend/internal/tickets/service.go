@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/iig/stagex/backend/internal/platform/httpx"
+	"github.com/iig/stagex/backend/internal/platform/sales"
 )
 
 // CouponValidator is the slice of the coupons service this package needs. Taking
@@ -37,7 +38,38 @@ type Service struct {
 	holdTTL time.Duration
 	// paymentGrace extends a hold while a payment is mid-authorisation.
 	paymentGrace time.Duration
-	now          func() time.Time // injectable for deterministic tests
+	// sales is the server-side collections switch; nil means closed.
+	sales *sales.Gate
+	now   func() time.Time // injectable for deterministic tests
+}
+
+// UseSales wires the collections switch. While closed, holds, bookings and new
+// payment attempts are refused; confirmations, webhooks, cancellations and
+// releases keep working for purchases already in flight.
+func (s *Service) UseSales(g *sales.Gate) { s.sales = g }
+
+// QuoteSeats prices a selection exactly as a hold would, without claiming any
+// seat, so the checkout summary stays reviewable while collections are closed.
+func (s *Service) QuoteSeats(ctx context.Context, eventID string, seatIDs []string, couponCode string) (*Hold, error) {
+	if err := ValidateSeatSelection(seatIDs); err != nil {
+		return nil, err
+	}
+	seats, err := s.repo.PriceSeats(ctx, eventID, seatIDs)
+	if err != nil {
+		return nil, err
+	}
+	discount := 0.0
+	if couponCode != "" {
+		res, err := s.coupons.Validate(ctx, couponCode, ComputeTotals(seats, 0).Subtotal, eventID)
+		if err != nil {
+			return nil, err
+		}
+		if !res.Valid {
+			return nil, httpx.ErrBadRequest("coupon " + couponCode + ": " + res.Reason)
+		}
+		discount = res.Discount
+	}
+	return &Hold{EventID: eventID, Seats: seats, Totals: ComputeTotals(seats, discount)}, nil
 }
 
 // NewService builds the booking service.
@@ -65,6 +97,9 @@ func (s *Service) SeatMap(ctx context.Context, eventID, familyID string) (*Event
 // Conflicts come back as a 409 naming the seats, because "someone took A12" is
 // something the buyer can act on where "failed" is not.
 func (s *Service) Hold(ctx context.Context, eventID, familyID string, seatIDs []string) (*Hold, error) {
+	if err := s.sales.Require(); err != nil {
+		return nil, err
+	}
 	if err := ValidateSeatSelection(seatIDs); err != nil {
 		return nil, err
 	}
@@ -146,6 +181,9 @@ func (s *Service) Quote(ctx context.Context, familyID, groupID, couponCode strin
 // CreateBooking turns a live hold into a booking awaiting payment. The seats
 // stay held — nothing is sold until the money lands.
 func (s *Service) CreateBooking(ctx context.Context, familyID, groupID, couponCode string) (*Booking, error) {
+	if err := s.sales.Require(); err != nil {
+		return nil, err
+	}
 	if groupID == "" {
 		return nil, httpx.ErrBadRequest("holdGroupId is required")
 	}
@@ -164,7 +202,16 @@ func (s *Service) CreateBooking(ctx context.Context, familyID, groupID, couponCo
 
 // StartPayment opens a payment attempt for a booking.
 func (s *Service) StartPayment(ctx context.Context, bookingID, familyID string) (*PaymentIntent, error) {
-	return s.repo.StartPayment(ctx, bookingID, familyID, s.now(), s.paymentGrace, s.gateway)
+	// Handing back an open order would also let a new payment begin, so a
+	// closed gate refuses both.
+	if err := s.sales.Require(); err != nil {
+		return nil, err
+	}
+	intent, err := s.repo.StartPayment(ctx, bookingID, familyID, s.now(), s.paymentGrace, s.gateway)
+	if err == nil && intent.Provider == "razorpay" {
+		intent.Mode = s.sales.Mode()
+	}
+	return intent, err
 }
 
 // UseRazorpay configures the checkout gateway at startup.
@@ -231,8 +278,10 @@ func (s *Service) settleCapture(ctx context.Context, p bookingPayment, paymentID
 	if err != nil {
 		return nil, err
 	}
+	// Only a full INR capture of the stored order is money StageX can act on.
+	// A merely authorized payment is pending, not a failure.
 	if err = s.gateway.Captured(ctx, p.orderID, paymentID, amount); err != nil {
-		return nil, err
+		return nil, razorpay.SettlementError(err)
 	}
 	return s.repo.applyConfirm(ctx, p, paymentID, true, s.now(), s.paymentGrace)
 }

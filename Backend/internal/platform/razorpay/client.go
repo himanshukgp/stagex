@@ -16,6 +16,8 @@ import (
 	"net/url"
 	"regexp"
 	"time"
+
+	"github.com/iig/stagex/backend/internal/platform/httpx"
 )
 
 type Client struct {
@@ -120,9 +122,25 @@ func (c *Client) CreateOrder(ctx context.Context, amountPaise int64, receipt str
 	}
 	return response.ID, nil
 }
+
+// Captured outcomes the services must tell apart. Any other error from
+// Captured is transport trouble and is worth retrying.
+var (
+	// ErrNotCaptured: the payment belongs to the order but has not been captured
+	// yet (for example it is still authorized). Retry later; the payment.captured
+	// webhook settles it when the money lands.
+	ErrNotCaptured = errors.New("payment is not captured yet")
+	// ErrPaymentMismatch: the payment is not a full, unrefunded INR capture of
+	// this order. Retrying cannot change that.
+	ErrPaymentMismatch = errors.New("payment capture does not match the expected INR order")
+)
+
+// Captured confirms with the Payments API that paymentID is a full INR capture
+// of orderID for exactly amountPaise. It returns nil, ErrNotCaptured,
+// ErrPaymentMismatch or a transport error.
 func (c *Client) Captured(ctx context.Context, orderID, paymentID string, amountPaise int64) error {
 	if !orderIDPattern.MatchString(orderID) || !paymentIDPattern.MatchString(paymentID) || amountPaise < 100 {
-		return errors.New("invalid payment reference or amount")
+		return ErrPaymentMismatch
 	}
 	var p struct {
 		ID             string `json:"id"`
@@ -136,8 +154,35 @@ func (c *Client) Captured(ctx context.Context, orderID, paymentID string, amount
 	if err := c.request(ctx, http.MethodGet, "payments/"+paymentID, nil, &p); err != nil {
 		return err
 	}
-	if p.ID != paymentID || p.OrderID != orderID || p.Status != "captured" || !p.Captured || p.Currency != "INR" || p.Amount != amountPaise || p.AmountRefunded != 0 {
-		return errors.New("payment capture does not match the expected INR order")
+	if p.ID != paymentID || p.OrderID != orderID || p.Currency != "INR" || p.Amount != amountPaise || p.AmountRefunded != 0 {
+		return ErrPaymentMismatch
 	}
-	return nil
+	switch {
+	case p.Status == "captured" && p.Captured:
+		return nil
+	case p.Status == "created" || p.Status == "authorized":
+		return ErrNotCaptured
+	default: // failed or refunded
+		return ErrPaymentMismatch
+	}
+}
+
+// SettlementError turns a Captured failure into the API error a checkout
+// callback returns. The status code also tells the webhook handler whether
+// Razorpay should redeliver (5xx) or the outcome is final (4xx).
+func SettlementError(err error) error {
+	switch {
+	case err == nil:
+		return nil
+	case errors.Is(err, ErrNotCaptured):
+		return httpx.NewError(http.StatusConflict, "payment_pending",
+			"Your payment is still being confirmed. You will not be charged twice; "+
+				"this purchase completes automatically once the payment is captured.")
+	case errors.Is(err, ErrPaymentMismatch):
+		return httpx.NewError(http.StatusBadRequest, "payment_mismatch",
+			"This payment does not match the order it was made against.")
+	default:
+		return httpx.NewError(http.StatusBadGateway, "gateway_unavailable",
+			"Could not reach the payment gateway to confirm this payment. Please retry.")
+	}
 }

@@ -7,17 +7,28 @@ import { createServer } from "vite";
 test("payment actions expose the current mode and verification retry", async (t) => {
   const vite = await createServer({ server: { middlewareMode: true, hmr: false }, appType: "custom" });
   t.after(() => vite.close());
-  const { default: PaymentActions } = await vite.ssrLoadModule("/src/components/PaymentActions.jsx");
+  const { default: PaymentActions, SalesClosedNotice } = await vite.ssrLoadModule("/src/components/PaymentActions.jsx");
   const render = (provider, extra = {}) => renderToStaticMarkup(createElement(PaymentActions, {
-    order: { provider, amountPaise: 245 }, ...extra,
+    order: { provider, mode: "test", amountPaise: 245 }, ...extra,
   }));
   const razorpay = render("razorpay");
   assert.match(razorpay, /Razorpay test/i);
-  assert.match(razorpay, /₹2.45/);
+  assert.match(razorpay, /Pay ₹2.45 in test mode/);
   assert.doesNotMatch(razorpay, /simulate|complete demo/i);
   assert.match(render("mock"), /Complete demo payment/i);
   assert.doesNotMatch(render("mock"), /Simulate failure/i);
   assert.match(render("free", { order: { provider: "free", amountPaise: 0 } }), /confirm for free/i);
   assert.match(render("razorpay", { awaitingVerification: true }), /retry verification/i);
   assert.doesNotMatch(render("other"), /Pay ₹|complete demo/i);
+
+  // Live orders never claim to be a test, and say the charge is real.
+  const live = render("razorpay", { order: { provider: "razorpay", mode: "live", amountPaise: 245 } });
+  assert.match(live, /Pay ₹2.45</);
+  assert.doesNotMatch(live, /test/i);
+
+  // Closed collections replace every payment control with the server's message.
+  const closed = render("razorpay", { salesClosed: "Sales open soon." });
+  assert.match(closed, /Sales open soon\./);
+  assert.doesNotMatch(closed, /<button/);
+  assert.match(renderToStaticMarkup(createElement(SalesClosedNotice, { message: "" })), /not open yet/i);
 });

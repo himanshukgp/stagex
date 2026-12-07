@@ -258,12 +258,43 @@ paths:
                       eventCategoryId: { type: string }
       responses:
         "201": { description: Created (pending payment) }
+        "403": { description: "sales_closed — collections are closed (PAYMENT_COLLECTIONS)" }
+  /api/registrations/quote:
+    post:
+      tags: [Registrations]
+      security: [{ bearerAuth: [] }]
+      summary: Price a registration exactly as create would, persisting nothing (works while sales are closed)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/paths/~1api~1registrations/post/requestBody/content/application~1json/schema" }
+      responses:
+        "200": { description: Priced summary; id and entry codes are empty }
 
+  /api/payments/status:
+    get:
+      tags: [Payments]
+      summary: Public collections status
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  collections: { type: string, enum: [open, closed] }
+                  mode: { type: string, enum: [mock, test, live] }
+                  message: { type: string }
   /api/payments/order:
     post:
       tags: [Payments]
       security: [{ bearerAuth: [] }]
-      summary: Create a payment order (max 3 attempts)
+      summary: Create (or reuse the open) payment order for a registration
+      description: >
+        Amount comes from the stored registration total, never the client. A Razorpay
+        order carries keyId and mode (test|live); the key prefix matches the mode.
       requestBody:
         required: true
         content:
@@ -274,13 +305,49 @@ paths:
               properties:
                 registrationId: { type: string }
       responses:
-        "201": { description: Order created }
+        "201": { description: "Order: orderRef, amount, amountPaise, currency, provider, keyId, mode" }
+        "403": { description: sales_closed }
         "429": { description: Attempts locked }
+  /api/payments/verify:
+    post:
+      tags: [Payments]
+      security: [{ bearerAuth: [] }]
+      summary: Settle a registration from the signed Razorpay Checkout callback (idempotent)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [registrationId, razorpayOrderId, razorpayPaymentId, razorpaySignature]
+              properties:
+                registrationId: { type: string }
+                razorpayOrderId: { type: string }
+                razorpayPaymentId: { type: string }
+                razorpaySignature: { type: string }
+      responses:
+        "200": { description: "status: paid" }
+        "400": { description: "Invalid signature (bad_request) or payment_mismatch" }
+        "404": { description: Registration or order not found for this family }
+        "409": { description: "payment_pending (authorized, not yet captured) or refund_due (captured but unfulfillable; filed for Ops)" }
+        "502": { description: gateway_unavailable }
+  /api/payments/webhook:
+    post:
+      tags: [Payments]
+      summary: Razorpay payment.captured webhook (both checkouts)
+      description: >
+        Authenticated by X-Razorpay-Signature over the raw body. 200 for settled,
+        unrelated or permanently unfulfillable events (the latter filed as payment
+        exceptions); 503 asks Razorpay to redeliver after a transient failure.
+      responses:
+        "200": { description: Acknowledged }
+        "400": { description: Invalid signature or payload }
+        "503": { description: Retry later }
   /api/payments/confirm:
     post:
       tags: [Payments]
       security: [{ bearerAuth: [] }]
-      summary: Confirm/fail a payment attempt (webhook stand-in)
+      summary: Confirm a mock payment (PAYMENT_PROVIDER=mock only; 403 otherwise or when sales are closed)
       requestBody:
         required: true
         content:

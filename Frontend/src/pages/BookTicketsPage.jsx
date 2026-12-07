@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate, useParams } from "react-router-dom";
 import { Button, Panel, Stepper } from "../components";
-import PaymentActions from "../components/PaymentActions";
+import PaymentActions, { SalesClosedNotice } from "../components/PaymentActions";
 import { createCheckout } from "../utils/checkout";
+import { isSalesClosed, useSalesClosed } from "../utils/sales";
 import { useAuth } from "../context/AuthContext";
 import { ticketsApi } from "../api/endpoints";
 
@@ -58,6 +59,7 @@ export default function BookTicketsPage() {
   const { id: eventId } = useParams();
   const navigate = useNavigate();
   const { family } = useAuth();
+  const salesClosed = useSalesClosed();
 
   const [map, setMap] = useState(null);
   const [loading, setLoading] = useState(true);
@@ -171,12 +173,23 @@ export default function BookTicketsPage() {
     });
   };
 
+  // While collections are closed nothing is claimed: the review step is priced
+  // by the server's quote endpoint and no seat leaves the plan.
+  const reviewOnly = async (code = "") => {
+    setQuote(await ticketsApi.quoteSeats(eventId, [...picked], code));
+    setStep(1);
+  };
+
   // Claim the selection. This is the moment the seats become exclusively ours.
   const claim = async () => {
     setBusy(true);
     setError("");
     setNotice("");
     setLost([]);
+    if (salesClosed) {
+      try { await reviewOnly(); } catch (e) { setError(e.message); } finally { setBusy(false); }
+      return;
+    }
     try {
       const h = await ticketsApi.hold(eventId, [...picked]);
       setHold(h);
@@ -186,7 +199,10 @@ export default function BookTicketsPage() {
     } catch (e) {
       // 409 means we lost the race — expected, not exceptional. Refresh so the
       // buyer sees the true state, and name the seats that went.
-      if (e.status === 409) {
+      if (isSalesClosed(e)) {
+        // Sales closed after the page loaded: show the reviewable price instead.
+        try { await reviewOnly(); } catch (qe) { setError(qe.message); }
+      } else if (e.status === 409) {
         setError(e.message);
         const taken = (e.message.match(/[A-Z]+\d+/g) || []);
         setLost(taken);
@@ -220,11 +236,12 @@ export default function BookTicketsPage() {
   };
 
   const applyCoupon = async () => {
-    if (!hold) return;
     setBusy(true);
     setError("");
     try {
-      setQuote(await ticketsApi.quote(hold.holdGroupId, coupon));
+      setQuote(hold
+        ? await ticketsApi.quote(hold.holdGroupId, coupon)
+        : await ticketsApi.quoteSeats(eventId, [...picked], coupon));
       setNotice(coupon ? `Coupon ${coupon.toUpperCase()} applied.` : "Coupon removed.");
     } catch (e) {
       setError(e.message);
@@ -438,7 +455,9 @@ export default function BookTicketsPage() {
                   giving you time to pay.
                 </p>
                 <Button block onClick={claim} disabled={busy} className="mt">
-                  {busy ? "Holding your seats…" : `Hold ${picked.size} seat${picked.size === 1 ? "" : "s"}`}
+                  {busy ? (salesClosed ? "Pricing…" : "Holding your seats…")
+                    : salesClosed ? "Review price"
+                    : `Hold ${picked.size} seat${picked.size === 1 ? "" : "s"}`}
                 </Button>
               </>
             )}
@@ -478,12 +497,23 @@ export default function BookTicketsPage() {
               <span className="muted">Total payable</span><b>{money(totals.total)}</b>
             </div>
 
-            <Button block className="mt" onClick={startCheckout} disabled={busy}>
-              {busy ? "Preparing payment…" : `Pay ${money(totals.total)}`}
-            </Button>
-            <Button variant="o" block className="mt" onClick={giveUp} disabled={busy}>
-              Release seats and start over
-            </Button>
+            {hold ? (
+              <>
+                <Button block className="mt" onClick={startCheckout} disabled={busy}>
+                  {busy ? "Preparing payment…" : `Pay ${money(totals.total)}`}
+                </Button>
+                <Button variant="o" block className="mt" onClick={giveUp} disabled={busy}>
+                  Release seats and start over
+                </Button>
+              </>
+            ) : (
+              <>
+                <SalesClosedNotice message={typeof salesClosed === "string" ? salesClosed : ""} />
+                <Button variant="o" block className="mt" onClick={() => { setQuote(null); setStep(0); }}>
+                  ← Back to seats
+                </Button>
+              </>
+            )}
           </Panel>
 
           <Panel title="Good to know">
@@ -492,7 +522,7 @@ export default function BookTicketsPage() {
               completed by then, the seats go back on sale for everyone else.
               <br /><br />
               Tickets can be cancelled from <b>My Bookings</b> up until the day the
-              event starts. This is a demo, so no money is taken or refunded.
+              event starts.
             </p>
           </Panel>
         </div>

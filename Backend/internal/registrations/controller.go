@@ -32,3 +32,20 @@ func (c *Controller) Create(w http.ResponseWriter, r *http.Request) {
 	}
 	httpx.JSON(w, http.StatusCreated, reg)
 }
+
+// Quote handles POST /api/registrations/quote: the priced summary, persisted
+// nowhere.
+func (c *Controller) Quote(w http.ResponseWriter, r *http.Request) {
+	id, _ := platauth.FromContext(r.Context())
+	var req createRequest
+	if err := httpx.Decode(r, &req); err != nil {
+		httpx.Error(w, err)
+		return
+	}
+	reg, err := c.svc.Quote(r.Context(), id.AccountID, req)
+	if err != nil {
+		httpx.Error(w, err)
+		return
+	}
+	httpx.JSON(w, http.StatusOK, reg)
+}

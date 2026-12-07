@@ -20,6 +20,9 @@ type Order struct {
 	Attempt     int     `json:"attempt"`
 	Provider    string  `json:"provider"`
 	KeyID       string  `json:"keyId,omitempty"`
+	// Mode is "test" or "live" for a Razorpay order. The browser refuses to
+	// open Checkout unless KeyID carries the matching rzp_<mode>_ prefix.
+	Mode string `json:"mode,omitempty"`
 }
 
 type ConfirmResult struct {

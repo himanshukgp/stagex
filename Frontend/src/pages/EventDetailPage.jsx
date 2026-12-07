@@ -6,6 +6,7 @@ import { Button, Panel, Field, Stepper, Badge, Spinner, Alert, Empty, initials }
 
 import PaymentActions from "../components/PaymentActions";
 import { createCheckout } from "../utils/checkout";
+import { isSalesClosed, useSalesClosed } from "../utils/sales";
 
 const STEPS = ["Participants", "Payment", "Confirmed"];
 
@@ -16,6 +17,7 @@ export default function EventDetailPage() {
   const { id } = useParams();
   const navigate = useNavigate();
   const { isAuthenticated, family } = useAuth();
+  const salesClosed = useSalesClosed();
 
   const [event, setEvent] = useState(null);
   const [people, setPeople] = useState([]);
@@ -97,20 +99,38 @@ export default function EventDetailPage() {
     }
   };
 
+  // While collections are closed the summary comes from the quote endpoint:
+  // server-priced, persisted nowhere, so review leaves no pending drafts.
+  const showQuote = async (draft) => {
+    setRegistration(await registrationsApi.quote(draft));
+    setOrder(null);
+    setStep(1);
+  };
+
   const proceedToPayment = async () => {
     setError("");
     setBusy(true);
+    const draft = {
+      eventId: id,
+      couponCode: couponPreview?.valid ? couponCode : "",
+      entries: selectedEntries,
+    };
     try {
-      const reg = await registrationsApi.create({
-        eventId: id,
-        couponCode: couponPreview?.valid ? couponCode : "",
-        entries: selectedEntries,
-      });
+      if (salesClosed) {
+        await showQuote(draft);
+        return;
+      }
+      const reg = await registrationsApi.create(draft);
       setRegistration(reg);
       setStep(1);
       setOrder(await paymentsApi.createOrder(reg.id));
     } catch (e) {
-      setError(e.message);
+      // Sales closed after the page loaded: show the reviewable summary instead.
+      if (isSalesClosed(e) && step === 0) {
+        try { await showQuote(draft); } catch (qe) { setError(qe.message); }
+      } else {
+        setError(e.message);
+      }
     } finally {
       setBusy(false);
     }
@@ -311,7 +331,7 @@ export default function EventDetailPage() {
                   disabled={selectedEntries.length === 0 || busy}
                   onClick={proceedToPayment}
                 >
-                  Continue to payment · ₹{couponPreview?.valid ? couponPreview.total : subtotal}
+                  {salesClosed ? "Review total" : "Continue to payment"} · ₹{couponPreview?.valid ? couponPreview.total : subtotal}
                 </Button>
               </div>
             </Panel>
@@ -341,7 +361,13 @@ export default function EventDetailPage() {
               {order && <p className="muted mt">Attempt {order.attempt} of 3</p>}
               {!locked && <PaymentActions order={order} busy={busy}
                 awaitingVerification={checkout?.awaitingVerification}
+                salesClosed={registration.id ? false : (salesClosed || true)}
                 onPrepare={prepareOrder} onPay={pay} />}
+              {!registration.id && (
+                <Button variant="o" className="mt" onClick={() => setStep(0)}>
+                  ← Back to participants
+                </Button>
+              )}
             </Panel>
           )}
 

@@ -5,14 +5,18 @@ import (
 	"errors"
 	"testing"
 	"time"
+
+	"github.com/iig/stagex/backend/internal/platform/httpx"
+	"github.com/iig/stagex/backend/internal/platform/sales"
 )
 
 // fakeRepo is an in-memory payments store for tests.
 type fakeRepo struct {
-	payment  *paymentRecord
-	reg      *regInfo
-	attempts int
-	status   string
+	payment    *paymentRecord
+	reg        *regInfo
+	attempts   int
+	status     string
+	exceptions []string // payment IDs filed as exceptions
 }
 
 func (f *fakeRepo) WithRegistration(_ context.Context, regID, familyID string, fn func(*regInfo, ledger) error) error {
@@ -45,6 +49,15 @@ func (f *fakeRepo) MarkPaid(_ context.Context, _ paymentRecord, paymentID string
 	return nil
 }
 func (f *fakeRepo) MarkMockPaymentsPaid(context.Context) error { return nil }
+func (f *fakeRepo) FileException(_ context.Context, _ paymentRecord, paymentID, _ string) error {
+	for _, id := range f.exceptions {
+		if id == paymentID {
+			return nil
+		}
+	}
+	f.exceptions = append(f.exceptions, paymentID)
+	return nil
+}
 func (f *fakeRepo) SetRegistrationStatus(_ context.Context, status string, _ *time.Time) error {
 	f.status = status
 	f.reg.Status = status
@@ -53,7 +66,7 @@ func (f *fakeRepo) SetRegistrationStatus(_ context.Context, status string, _ *ti
 
 func TestCreateOrderIncrementsAttempt(t *testing.T) {
 	repo := &fakeRepo{reg: &regInfo{Total: 499, Status: "pending"}, attempts: 0}
-	svc := NewService(repo, MockProvider{})
+	svc := openService(repo)
 	order, err := svc.CreateOrder(context.Background(), "fam", "reg")
 	if err != nil {
 		t.Fatal(err)
@@ -65,7 +78,7 @@ func TestCreateOrderIncrementsAttempt(t *testing.T) {
 
 func TestCreateOrderLocksAfterMaxAttempts(t *testing.T) {
 	repo := &fakeRepo{reg: &regInfo{Total: 499, Status: "pending"}, attempts: maxAttempts}
-	svc := NewService(repo, MockProvider{})
+	svc := openService(repo)
 	if _, err := svc.CreateOrder(context.Background(), "fam", "reg"); err == nil {
 		t.Fatal("expected lockout after max attempts")
 	}
@@ -73,7 +86,7 @@ func TestCreateOrderLocksAfterMaxAttempts(t *testing.T) {
 
 func TestConfirmSuccessMarksPaid(t *testing.T) {
 	repo := &fakeRepo{reg: &regInfo{Total: 499, Status: "pending"}, attempts: 1}
-	svc := NewService(repo, MockProvider{})
+	svc := openService(repo)
 	res, err := svc.Confirm(context.Background(), "fam", "reg", true)
 	if err != nil {
 		t.Fatal(err)
@@ -86,7 +99,7 @@ func TestConfirmSuccessMarksPaid(t *testing.T) {
 func TestConfirmFailureHoldsAndLocks(t *testing.T) {
 	// Below the cap → failed with attempts left.
 	repo := &fakeRepo{reg: &regInfo{Total: 499, Status: "pending"}, attempts: 1}
-	svc := NewService(repo, MockProvider{})
+	svc := openService(repo)
 	res, _ := svc.Confirm(context.Background(), "fam", "reg", false)
 	if res.Status != "failed" || res.AttemptsLeft != maxAttempts-1 {
 		t.Fatalf("unexpected fail result: %+v", res)
@@ -97,9 +110,50 @@ func TestConfirmFailureHoldsAndLocks(t *testing.T) {
 
 	// At the cap → locked.
 	repo2 := &fakeRepo{reg: &regInfo{Total: 499, Status: "pending"}, attempts: maxAttempts}
-	svc2 := NewService(repo2, MockProvider{})
+	svc2 := openService(repo2)
 	res2, _ := svc2.Confirm(context.Background(), "fam", "reg", false)
 	if res2.Status != "locked" || res2.AttemptsLeft != 0 {
 		t.Fatalf("expected locked, got %+v", res2)
+	}
+}
+
+// openService is a Service with collections open in Razorpay test mode.
+func openService(repo Repository) *Service {
+	s := NewService(repo, MockProvider{})
+	s.UseSales(sales.NewGate(true, "test"))
+	return s
+}
+
+// Closed is the default: no order is created or handed out and the mock
+// cannot confirm, but a captured payment on an existing order still settles.
+func TestClosedCollectionsStillSettleOpenOrders(t *testing.T) {
+	ctx := context.Background()
+	repo := &fakeRepo{reg: &regInfo{Total: 2, Status: "pending"}}
+	g := &testGateway{captured: true}
+	s := openService(repo)
+	s.gateway = g
+	order, err := s.CreateOrder(ctx, "fam", "reg")
+	if err != nil || order.Mode != "test" || order.KeyID != "test-key" {
+		t.Fatalf("open order %+v: %v", order, err)
+	}
+	s.UseSales(nil)
+	for _, call := range []func() error{
+		func() error { _, err := s.CreateOrder(ctx, "fam", "reg"); return err },
+		func() error {
+			mock := NewService(&fakeRepo{reg: &regInfo{Total: 2, Status: "pending"}}, MockProvider{})
+			_, err := mock.Confirm(ctx, "fam", "reg", true)
+			return err
+		},
+	} {
+		var apiErr *httpx.APIError
+		if err := call(); !errors.As(err, &apiErr) || apiErr.Code != "sales_closed" {
+			t.Fatalf("closed gate allowed a new collection: %v", err)
+		}
+	}
+	if st := s.SalesStatus(); st.Collections != "closed" || st.Message == "" {
+		t.Fatalf("status %+v", st)
+	}
+	if found, err := s.SettleWebhook(ctx, "order_123", "pay_123"); !found || err != nil || repo.reg.Status != "paid" {
+		t.Fatalf("in-flight capture: %v %v %s", found, err, repo.reg.Status)
 	}
 }

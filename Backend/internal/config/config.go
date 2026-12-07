@@ -15,10 +15,22 @@ import (
 
 // Config is the fully-resolved application configuration.
 type Config struct {
-	PaymentProvider       string
+	// PaymentProvider is "mock" (local demo, browser declares the outcome) or
+	// "razorpay" (signed Standard Checkout plus the payment.captured webhook).
+	PaymentProvider string
+	// RazorpayMode is "test" or "live" and must match the key prefix
+	// (rzp_test_ / rzp_live_), so a deployment can never be pointed at the
+	// other mode's keys by accident. Live mode is accepted only in production.
+	RazorpayMode          string
 	RazorpayKeyID         string
 	RazorpayKeySecret     string
 	RazorpayWebhookSecret string
+	// PaymentCollections is "open" or "closed" (the default). Closed blocks
+	// every NEW purchase (registration drafts, seat holds, payment orders)
+	// while callbacks, webhooks, cancellations and reconciliation keep working
+	// for purchases already in flight. It is independent of RazorpayMode: the
+	// public review site runs closed whatever the mode.
+	PaymentCollections string
 	// AppEnv is one of: development, staging, production.
 	AppEnv string
 	// HTTPPort is the port the API server listens on.
@@ -53,6 +65,8 @@ type Config struct {
 func Load() Config {
 	return Config{
 		PaymentProvider:       getenv("PAYMENT_PROVIDER", "mock"),
+		RazorpayMode:          os.Getenv("RAZORPAY_MODE"),
+		PaymentCollections:    getenv("PAYMENT_COLLECTIONS", "closed"),
 		RazorpayKeyID:         os.Getenv("RAZORPAY_KEY_ID"),
 		RazorpayKeySecret:     os.Getenv("RAZORPAY_KEY_SECRET"),
 		RazorpayWebhookSecret: os.Getenv("RAZORPAY_WEBHOOK_SECRET"),
@@ -75,12 +89,30 @@ func Load() Config {
 func (c Config) Validate() error {
 	switch c.PaymentProvider {
 	case "mock":
+		// The mock lets the browser declare a payment successful (gap A4), so
+		// it may never take purchases on a production server.
+		if c.AppEnv == "production" && c.CollectionsOpen() {
+			return fmt.Errorf("PAYMENT_PROVIDER=mock cannot run with PAYMENT_COLLECTIONS=open in production")
+		}
 	case "razorpay":
-		if !strings.HasPrefix(c.RazorpayKeyID, "rzp_test_") || len(c.RazorpayKeyID) <= len("rzp_test_") || c.RazorpayKeySecret == "" || c.RazorpayWebhookSecret == "" {
-			return fmt.Errorf("Razorpay test checkout requires a test key ID, key secret and webhook secret")
+		if c.RazorpayMode != "test" && c.RazorpayMode != "live" {
+			return fmt.Errorf("RAZORPAY_MODE must be test or live")
+		}
+		prefix := "rzp_" + c.RazorpayMode + "_"
+		if !strings.HasPrefix(c.RazorpayKeyID, prefix) || len(c.RazorpayKeyID) <= len(prefix) {
+			return fmt.Errorf("RAZORPAY_KEY_ID does not match RAZORPAY_MODE=%s (expected a %s… key)", c.RazorpayMode, prefix)
+		}
+		if c.RazorpayKeySecret == "" || c.RazorpayWebhookSecret == "" {
+			return fmt.Errorf("Razorpay checkout requires RAZORPAY_KEY_SECRET and RAZORPAY_WEBHOOK_SECRET")
+		}
+		if c.RazorpayMode == "live" && c.AppEnv != "production" {
+			return fmt.Errorf("RAZORPAY_MODE=live is accepted only with APP_ENV=production")
 		}
 	default:
 		return fmt.Errorf("unknown PAYMENT_PROVIDER")
+	}
+	if c.PaymentCollections != "open" && c.PaymentCollections != "closed" {
+		return fmt.Errorf("PAYMENT_COLLECTIONS must be open or closed")
 	}
 	if c.AppEnv == "production" && c.JWTSecret == "dev-insecure-change-me" {
 		return fmt.Errorf("JWT_SECRET must be set in production")
@@ -89,6 +121,18 @@ func (c Config) Validate() error {
 		return fmt.Errorf("AADHAAR_KEY must be set in production")
 	}
 	return nil
+}
+
+// CollectionsOpen reports whether new purchases may start. Anything other than
+// an explicit "open" is closed.
+func (c Config) CollectionsOpen() bool { return c.PaymentCollections == "open" }
+
+// GatewayMode names what the checkout is wired to: mock, test or live.
+func (c Config) GatewayMode() string {
+	if c.PaymentProvider == "razorpay" {
+		return c.RazorpayMode
+	}
+	return "mock"
 }
 
 func getenv(key, fallback string) string {

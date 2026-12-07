@@ -30,11 +30,23 @@ export function buyerPrefill(buyer) {
   return prefill;
 }
 
+// The server states the gateway mode of every Razorpay order ("test" or
+// "live"), and the key must carry the matching rzp_<mode>_ prefix. This is the
+// browser half of the server's RAZORPAY_MODE check: a test page is never
+// pointed at live keys by accident, or the reverse.
+function validOrder(order, orderId) {
+  const mode = order.mode;
+  if (mode !== "test" && mode !== "live") return false;
+  const prefix = `rzp_${mode}_`;
+  return typeof order.keyId === "string" && order.keyId.startsWith(prefix) &&
+    order.keyId.length > prefix.length && Boolean(orderId) &&
+    Number.isSafeInteger(order.amountPaise) && order.amountPaise > 0;
+}
+
 async function collectProof(order, description, buyer) {
   const orderId = order.orderRef || order.providerRef;
-  if (!order.keyId?.startsWith("rzp_test_") || !orderId ||
-      !Number.isSafeInteger(order.amountPaise) || order.amountPaise <= 0) {
-    throw new Error("The server returned an invalid Razorpay test order.");
+  if (!validOrder(order, orderId)) {
+    throw new Error("The server returned an invalid Razorpay order.");
   }
   const Razorpay = await loadRazorpay();
   return new Promise((resolve, reject) => {
@@ -63,7 +75,7 @@ async function collectProof(order, description, buyer) {
       },
     });
     checkout.on("payment.failed", response => {
-      reject(new Error(response?.error?.description || "Test payment failed. Please try again."));
+      reject(new Error(response?.error?.description || "Payment failed. Please try again."));
     });
     checkout.open();
   });

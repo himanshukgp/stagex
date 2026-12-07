@@ -50,6 +50,9 @@ services:
       # so a slow gateway cannot resell a seat the buyer is being charged for.
       PAYMENT_GRACE: 5m
       PAYMENT_PROVIDER: ${PAYMENT_PROVIDER:-mock}
+      RAZORPAY_MODE: ${RAZORPAY_MODE:-}
+      # Local dev opens collections so the demo and smoke scripts can buy.
+      PAYMENT_COLLECTIONS: ${PAYMENT_COLLECTIONS:-open}
       RAZORPAY_KEY_ID: ${RAZORPAY_KEY_ID:-}
       RAZORPAY_KEY_SECRET: ${RAZORPAY_KEY_SECRET:-}
       RAZORPAY_WEBHOOK_SECRET: ${RAZORPAY_WEBHOOK_SECRET:-}

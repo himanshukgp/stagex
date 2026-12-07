@@ -5,6 +5,7 @@ import (
 	"errors"
 	"time"
 
+	"github.com/iig/stagex/backend/internal/paymentexceptions"
 	"github.com/iig/stagex/backend/internal/platform/httpx"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -29,6 +30,8 @@ type ledger interface {
 	MarkPaid(context.Context, paymentRecord, string) error
 	MarkMockPaymentsPaid(context.Context) error
 	SetRegistrationStatus(context.Context, string, *time.Time) error
+	// FileException records captured money this registration cannot take.
+	FileException(ctx context.Context, order paymentRecord, paymentID, reason string) error
 }
 
 type Repository interface {
@@ -116,4 +119,15 @@ func (l *pgLedger) MarkMockPaymentsPaid(ctx context.Context) error {
 func (l *pgLedger) SetRegistrationStatus(ctx context.Context, status string, heldUntil *time.Time) error {
 	_, err := l.tx.Exec(ctx, `UPDATE registrations SET status=$2,held_until=$3,updated_at=now() WHERE id=$1`, l.regID, status, heldUntil)
 	return err
+}
+
+func (l *pgLedger) FileException(ctx context.Context, p paymentRecord, paymentID, reason string) error {
+	var familyID string
+	if err := l.tx.QueryRow(ctx, `SELECT family_id FROM registrations WHERE id=$1`, l.regID).Scan(&familyID); err != nil {
+		return err
+	}
+	return paymentexceptions.File(ctx, l.tx, paymentexceptions.Exception{
+		Kind: paymentexceptions.KindRegistration, PurchaseID: l.regID, FamilyID: familyID,
+		OrderRef: p.OrderRef, PaymentID: paymentID, Amount: p.Amount, Reason: reason,
+	})
 }

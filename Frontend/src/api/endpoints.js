@@ -39,9 +39,14 @@ export const peopleApi = {
 
 export const registrationsApi = {
   create: (payload) => request("/api/registrations", { method: "POST", body: payload }),
+  // The same priced summary as create, persisted nowhere (works while
+  // collections are closed).
+  quote: (payload) => request("/api/registrations/quote", { method: "POST", body: payload }),
 };
 
 export const paymentsApi = {
+  // Public: { collections: "open"|"closed", mode, message }.
+  status: () => request("/api/payments/status"),
   createOrder: (registrationId) =>
     request("/api/payments/order", { method: "POST", body: { registrationId } }),
   verify: (registrationId, orderRef, proof) =>
@@ -78,6 +83,9 @@ export const ticketsApi = {
     }),
   quote: (groupId, coupon = "") =>
     request(`/api/tickets/hold/${groupId}/quote${coupon ? `?coupon=${encodeURIComponent(coupon)}` : ""}`),
+  // Prices a selection without holding it (works while collections are closed).
+  quoteSeats: (eventId, seatIds, couponCode = "") =>
+    request("/api/tickets/quote", { method: "POST", body: { eventId, seatIds, couponCode } }),
   createBooking: (holdGroupId, couponCode = "") =>
     request("/api/tickets/bookings", { method: "POST", body: { holdGroupId, couponCode } }),
   pay: (bookingId) => request(`/api/tickets/bookings/${bookingId}/pay`, { method: "POST" }),

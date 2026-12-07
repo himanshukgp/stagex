@@ -2,8 +2,8 @@ import assert from "node:assert/strict";
 import { afterEach, test } from "node:test";
 import * as checkout from "../src/utils/checkout.js";
 
-const registrationOrder = { provider: "razorpay", keyId: "rzp_test_fixture", orderRef: "order_registration", amountPaise: 200 };
-const ticketOrder = { provider: "razorpay", keyId: "rzp_test_fixture", providerRef: "order_ticket", amountPaise: 12550 };
+const registrationOrder = { provider: "razorpay", mode: "test", keyId: "rzp_test_fixture", orderRef: "order_registration", amountPaise: 200 };
+const ticketOrder = { provider: "razorpay", mode: "test", keyId: "rzp_test_fixture", providerRef: "order_ticket", amountPaise: 12550 };
 
 function installCheckout(open) {
   global.window = { Razorpay: class {
@@ -118,10 +118,26 @@ test("free checkout verifies only an explicitly free, zero-value order", async (
 });
 
 test("invalid Razorpay order configuration prevents checkout", async () => {
-  for (const override of [{ keyId: null }, { keyId: "rzp_live_fixture" }, { orderRef: "" }, { amountPaise: 2.5 }]) {
+  for (const override of [
+    { keyId: null }, { orderRef: "" }, { amountPaise: 2.5 },
+    { mode: undefined },                                // the server must state the mode
+    { mode: "sandbox" },
+    { keyId: "rzp_live_fixture" },                      // live key on a test order
+    { mode: "live" },                                   // test key on a live order
+    { keyId: "rzp_test_" },
+  ]) {
+    installCheckout(() => assert.fail("opened Checkout for an invalid order"));
     const session = checkout.createCheckout({ ...registrationOrder, ...override }, "Test");
-    await assert.rejects(session.pay(() => assert.fail("verified an invalid order")), /order|test key|amount/i);
+    await assert.rejects(session.pay(() => assert.fail("verified an invalid order")), /invalid Razorpay order/i);
   }
+});
+
+test("a live order opens Checkout only with a live key", async () => {
+  let key;
+  installCheckout(options => { key = options.key; options.modal.ondismiss(); });
+  const session = checkout.createCheckout({ ...registrationOrder, mode: "live", keyId: "rzp_live_fixture" }, "Test");
+  await assert.rejects(session.pay(() => assert.fail("settled a dismissed checkout")), /closed/i);
+  assert.equal(key, "rzp_live_fixture");
 });
 
 test("a failed script load can be retried and simultaneous requests share a script", async () => {

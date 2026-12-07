@@ -5,4 +5,5 @@ import "net/http"
 // RegisterRoutes wires the registration endpoint (protected).
 func RegisterRoutes(mux *http.ServeMux, c *Controller, protect func(http.Handler) http.Handler) {
 	mux.Handle("POST /api/registrations", protect(http.HandlerFunc(c.Create)))
+	mux.Handle("POST /api/registrations/quote", protect(http.HandlerFunc(c.Quote)))
 }

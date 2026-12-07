@@ -58,6 +58,9 @@ services:
       SEAT_HOLD_TTL: 15m
       PAYMENT_GRACE: 5m
       PAYMENT_PROVIDER: ${PAYMENT_PROVIDER:-mock}
+      RAZORPAY_MODE: ${RAZORPAY_MODE:-}
+      # Closed unless the release explicitly opens public sales.
+      PAYMENT_COLLECTIONS: ${PAYMENT_COLLECTIONS:-closed}
       RAZORPAY_KEY_ID: ${RAZORPAY_KEY_ID:-}
       RAZORPAY_KEY_SECRET: ${RAZORPAY_KEY_SECRET:-}
       RAZORPAY_WEBHOOK_SECRET: ${RAZORPAY_WEBHOOK_SECRET:-}

@@ -12,7 +12,7 @@ import (
 
 // The signed checkout endpoint must reject booleans from the mock protocol.
 func TestVerifyRejectsClientSuccess(t *testing.T) {
-	svc := NewService(&fakeRepo{}, MockProvider{})
+	svc := openService(&fakeRepo{})
 	mux := http.NewServeMux()
 	RegisterRoutes(mux, NewController(svc), func(h http.Handler) http.Handler { return h })
 	req := httptest.NewRequest(http.MethodPost, "/api/payments/verify", strings.NewReader(`{"registrationId":"r","success":true}`))
@@ -26,7 +26,7 @@ func TestVerifyRejectsClientSuccess(t *testing.T) {
 func TestCheckoutReusesTwoRupeeOrder(t *testing.T) {
 	repo := &fakeRepo{reg: &regInfo{Total: 2, Status: "pending"}}
 	g := &testGateway{}
-	s := NewService(repo, MockProvider{})
+	s := openService(repo)
 	s.gateway = g
 	for i := 0; i < 2; i++ {
 		order, err := s.CreateOrder(context.Background(), "fam", "reg")
@@ -45,7 +45,7 @@ func TestCheckoutReusesTwoRupeeOrder(t *testing.T) {
 func TestCheckoutRequiresMatchingCapturedPayment(t *testing.T) {
 	repo := &fakeRepo{reg: &regInfo{Total: 2, Status: "pending"}}
 	g := &testGateway{}
-	s := NewService(repo, MockProvider{})
+	s := openService(repo)
 	s.gateway = g
 	ctx := context.Background()
 	if _, err := s.CreateOrder(ctx, "fam", "reg"); err != nil {
@@ -83,15 +83,15 @@ func TestCheckoutRequiresMatchingCapturedPayment(t *testing.T) {
 		t.Fatalf("duplicate webhook: %v %v", found, err)
 	}
 	p.PaymentID = "pay_different"
-	if _, err := s.Verify(ctx, "fam", "reg", p); err == nil {
-		t.Fatal("accepted different payment after settlement")
+	if _, err := s.Verify(ctx, "fam", "reg", p); err == nil || len(repo.exceptions) != 0 {
+		t.Fatal("accepted, or filed a refund for, an unverified different payment")
 	}
 }
 
 func TestFreeCheckoutChecksPersistedTotal(t *testing.T) {
 	repo := &fakeRepo{reg: &regInfo{Status: "pending"}}
 	g := &testGateway{}
-	s := NewService(repo, MockProvider{})
+	s := openService(repo)
 	s.gateway = g
 	ctx := context.Background()
 	order, err := s.CreateOrder(ctx, "fam", "reg")
@@ -128,8 +128,11 @@ func (*testGateway) VerifyCheckout(orderID string, proof razorpay.Proof) bool {
 	return orderID == proof.OrderID && proof.Signature == "valid"
 }
 func (g *testGateway) Captured(_ context.Context, order, payment string, amount int64) error {
-	if !g.captured || order != "order_123" || payment != "pay_123" || amount != 200 {
-		return errors.New("payment does not match capture")
+	if order != "order_123" || payment != "pay_123" || amount != 200 {
+		return razorpay.ErrPaymentMismatch
+	}
+	if !g.captured {
+		return razorpay.ErrNotCaptured
 	}
 	return nil
 }

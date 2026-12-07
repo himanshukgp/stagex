@@ -271,9 +271,28 @@ func (s bookingService) settleRefund(ctx context.Context, id string, u refundUpd
 	if u.RefundStatus == "completed" {
 		refundedAt = time.Now()
 	}
-	if _, err := s.pool.Exec(ctx, `
-		UPDATE bookings SET refund_status=$2, refund_note=$3, refunded_at=$4, updated_at=now()
-		WHERE id=$1`, id, u.RefundStatus, u.Note, refundedAt); err != nil {
+	// A late-capture booking's refund is also a payment exception; settle both
+	// together so the gateway-reference queue and Ticket Sales never disagree.
+	if err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `
+			UPDATE bookings SET refund_status=$2, refund_note=$3, refunded_at=$4, updated_at=now()
+			WHERE id=$1`, id, u.RefundStatus, u.Note, refundedAt); err != nil {
+			return err
+		}
+		if u.RefundStatus == "completed" {
+			_, err := tx.Exec(ctx, `
+				UPDATE payment_exceptions
+				SET status='refunded', refund_ref=left(COALESCE(NULLIF(trim($2),''),'recorded at Ticket Sales'),64),
+				    resolved_by='ticket-sales', resolved_at=now(), updated_at=now()
+				WHERE purchase_kind='booking' AND purchase_id=$1 AND status='refund_due'`, id, u.Note)
+			return err
+		}
+		_, err := tx.Exec(ctx, `
+			UPDATE payment_exceptions
+			SET status='refund_due', refund_ref='', resolved_by='', resolved_at=NULL, updated_at=now()
+			WHERE purchase_kind='booking' AND purchase_id=$1 AND status='refunded'`, id)
+		return err
+	}); err != nil {
 		return nil, err
 	}
 

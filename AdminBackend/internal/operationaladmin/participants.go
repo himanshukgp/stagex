@@ -120,6 +120,7 @@ func RegisterRoutes(mux *http.ServeMux, pool *pgxpool.Pool, guard func(http.Hand
 	registerHalls(mux, pool, guard)
 	registerSeatMaps(mux, pool, guard)
 	registerBookings(mux, pool, guard)
+	registerPaymentExceptions(mux, pool, guard)
 	registerSeatReport(mux, pool, guard)
 	registerJudges(mux, pool, guard)
 	registerSponsors(mux, pool, guard)

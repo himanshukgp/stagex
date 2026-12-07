@@ -85,6 +85,21 @@ func (c *Controller) Quote(w http.ResponseWriter, r *http.Request) {
 	respond(w, http.StatusOK, out, err)
 }
 
+// QuoteSeats POST /api/tickets/quote — price a selection without holding it.
+func (c *Controller) QuoteSeats(w http.ResponseWriter, r *http.Request) {
+	if _, err := family(r); err != nil {
+		httpx.Error(w, err)
+		return
+	}
+	var req quoteRequest
+	if err := httpx.Decode(r, &req); err != nil {
+		httpx.Error(w, err)
+		return
+	}
+	out, err := c.svc.QuoteSeats(r.Context(), req.EventID, req.SeatIDs, req.CouponCode)
+	respond(w, http.StatusOK, out, err)
+}
+
 // CreateBooking POST /api/tickets/bookings — turn a hold into a booking.
 func (c *Controller) CreateBooking(w http.ResponseWriter, r *http.Request) {
 	fam, err := family(r)

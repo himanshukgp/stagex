@@ -35,3 +35,31 @@ test("registration and ticket requests send the proof to the correct verificatio
     { url: "/api/tickets/bookings/demo_ticket/confirm", method: "POST", body: { providerRef: "demo_t", success: false } },
   ]);
 });
+
+test("review pricing and the sales status use their own read-only endpoints", async (t) => {
+  const vite = await createServer({ server: { middlewareMode: true, hmr: false }, appType: "custom" });
+  t.after(() => vite.close());
+  const { paymentsApi, registrationsApi, ticketsApi } = await vite.ssrLoadModule("/src/api/endpoints.js");
+  const requests = [];
+  t.mock.method(global, "fetch", async (url, options) => {
+    requests.push({ url: new URL(url).pathname, method: options.method || "GET", body: options.body && JSON.parse(options.body) });
+    return Response.json({ data: {} });
+  });
+  const originalStorage = Object.getOwnPropertyDescriptor(global, "localStorage");
+  Object.defineProperty(global, "localStorage", { configurable: true, value: { getItem() { return null; } } });
+  t.after(() => {
+    if (originalStorage) Object.defineProperty(global, "localStorage", originalStorage);
+    else delete global.localStorage;
+  });
+
+  const draft = { eventId: "e", couponCode: "", entries: [{ personId: "p", eventCategoryId: "c" }] };
+  await paymentsApi.status();
+  await registrationsApi.quote(draft);
+  await ticketsApi.quoteSeats("e", ["s1"], "FLAT100");
+
+  assert.deepEqual(requests, [
+    { url: "/api/payments/status", method: "GET", body: undefined },
+    { url: "/api/registrations/quote", method: "POST", body: draft },
+    { url: "/api/tickets/quote", method: "POST", body: { eventId: "e", seatIds: ["s1"], couponCode: "FLAT100" } },
+  ]);
+});

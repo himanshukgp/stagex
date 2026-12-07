@@ -18,6 +18,7 @@ import (
 
 	"github.com/iig/stagex/backend/internal/platform/database"
 	"github.com/iig/stagex/backend/internal/platform/razorpay"
+	"github.com/iig/stagex/backend/internal/platform/sales"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
@@ -76,6 +77,7 @@ func seatPaymentFixture(t *testing.T) (*Service, *Booking, string) {
 		t.Fatal(err)
 	}
 	s := NewService(NewRepository(pool), nil, 15*time.Minute, time.Minute)
+	s.UseSales(sales.NewGate(true, "test"))
 	hold, err := s.Hold(ctx, event, family, []string{seat})
 	if err != nil {
 		t.Fatal(err)

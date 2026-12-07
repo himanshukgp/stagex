@@ -100,6 +100,13 @@ type holdRequest struct {
 	SeatIDs []string `json:"seatIds"`
 }
 
+// quoteRequest prices a selection without holding it.
+type quoteRequest struct {
+	EventID    string   `json:"eventId"`
+	SeatIDs    []string `json:"seatIds"`
+	CouponCode string   `json:"couponCode"`
+}
+
 // -----------------------------------------------------------------------------
 // Bookings
 // -----------------------------------------------------------------------------
@@ -172,10 +179,13 @@ type createBookingRequest struct {
 
 // PaymentIntent contains the stored order and checkout details for this booking.
 type PaymentIntent struct {
-	BookingID   string    `json:"bookingId"`
-	ProviderRef string    `json:"providerRef"`
-	Provider    string    `json:"provider"`
-	KeyID       string    `json:"keyId,omitempty"`
+	BookingID   string `json:"bookingId"`
+	ProviderRef string `json:"providerRef"`
+	Provider    string `json:"provider"`
+	KeyID       string `json:"keyId,omitempty"`
+	// Mode is "test" or "live" for a Razorpay order; the browser checks the
+	// key prefix against it before opening Checkout.
+	Mode        string    `json:"mode,omitempty"`
 	AmountPaise int64     `json:"amountPaise"`
 	Amount      float64   `json:"amount"`
 	Attempt     int       `json:"attempt"`

@@ -11,6 +11,7 @@ import (
 
 	"github.com/iig/stagex/backend/internal/coupons"
 	"github.com/iig/stagex/backend/internal/platform/httpx"
+	"github.com/iig/stagex/backend/internal/platform/sales"
 )
 
 // CouponValidator is the slice of the coupons service this package needs. Using
@@ -23,8 +24,13 @@ type CouponValidator interface {
 type Service struct {
 	repo    Repository
 	coupons CouponValidator
+	sales   *sales.Gate // nil = collections closed
 	now     func() time.Time
 }
+
+// UseSales wires the server-side collections switch. Without it, Create
+// refuses every new registration.
+func (s *Service) UseSales(g *sales.Gate) { s.sales = g }
 
 // NewService builds a registrations Service.
 func NewService(repo Repository, cv CouponValidator) *Service {
@@ -32,8 +38,38 @@ func NewService(repo Repository, cv CouponValidator) *Service {
 }
 
 // Create validates every requested entry, prices the order (applying a coupon
-// if given) and persists a pending registration ready for payment.
+// if given) and persists a pending registration ready for payment. It starts a
+// purchase, so it is refused while collections are closed.
 func (s *Service) Create(ctx context.Context, familyID string, req createRequest) (*Registration, error) {
+	if err := s.sales.Require(); err != nil {
+		return nil, err
+	}
+	reg, err := s.price(ctx, familyID, req)
+	if err != nil {
+		return nil, err
+	}
+	if err := s.repo.Create(ctx, reg); err != nil {
+		return nil, err
+	}
+	return reg, nil
+}
+
+// Quote returns exactly what Create would charge — same eligibility, entries
+// and coupon rules — without persisting anything. It works while collections
+// are closed so the purchase summary stays reviewable. Entry codes are left
+// blank because nothing has been registered.
+func (s *Service) Quote(ctx context.Context, familyID string, req createRequest) (*Registration, error) {
+	reg, err := s.price(ctx, familyID, req)
+	if err != nil {
+		return nil, err
+	}
+	for i := range reg.Entries {
+		reg.Entries[i].EntryCode = ""
+	}
+	return reg, nil
+}
+
+func (s *Service) price(ctx context.Context, familyID string, req createRequest) (*Registration, error) {
 	if req.EventID == "" {
 		return nil, httpx.ErrBadRequest("eventId is required")
 	}
@@ -83,9 +119,6 @@ func (s *Service) Create(ctx context.Context, familyID string, req createRequest
 		Discount:   round2(discount),
 		Total:      round2(subtotal - discount),
 		Entries:    entries,
-	}
-	if err := s.repo.Create(ctx, reg); err != nil {
-		return nil, err
 	}
 	return reg, nil
 }
