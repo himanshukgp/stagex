@@ -93,6 +93,32 @@ The deployment needs `PAYMENT_PROVIDER=razorpay`, `RAZORPAY_MODE=test`, and `PAY
 - [ ] Implement registration cancellation and Ops refund tracking against the approved policy. Record reason, actor, eligibility, amount and gateway reference. Release capacity once. Ensure admin participant removal preserves financial history. Keep refund-due visible until Ops records completion.
 - [ ] **Pass when** refresh/double-click yields one payable draft, two buyers racing the last place yield one allocation, two tabs respect the family cap, a category edit survives reload and existing orders keep their price. Exercise eligible, ineligible, repeated and wrong-family cancellation plus capture racing expiry. Match My Events, inventory and Ops records after each case.
 
+### Checkpoint 3 record
+
+**Status: partial (in progress, 2026-12-07).** Database: a disposable `postgres:16-alpine` container, `stagex-ckpt3-testdb`, on 127.0.0.1:55433 (PostgreSQL 16.16). `stagex-merchant-acceptance-db` and `stagex-ckpt1-testdb` were not modified (read-only check: neither had 011 applied, so the untracked 011 could still be revised). `STAGEX_TEST_POSTGRES_URL=postgres://postgres@127.0.0.1:55433/postgres?sslmode=disable`.
+
+**Report-ID mapping:** #4 (stacked pending drafts, never expire) → slice 1; #5 (same person twice / hold cap) → slice 1 (entries), slice 2 (seats); A1 (capacity ignores online sales, no enforcement) → slice 1; A2 ("Paid" label on pending) → slice 1 (API) + slice 3 (UI); #3 (no back navigation) → slice 3; #2/A3 (category type/fee dropped) → slice 5; #6 (no registration cancellation) → slice 6.
+
+#### Slice 1: drafts, expiry, discard, uniqueness, shared capacity: passed (`34aaae0`)
+
+Resumed from interrupted, uncommitted work: migration 011 and `registration_drafts_test.go` existed, and the harness gained `serve/status/list` plus My Events routes, but no service code used them.
+
+| Run | Result |
+|---|---|
+| Six draft tests on `74617cf` + interrupted edits (`go -C Backend test -v -p 1 -count=1 -run '<six>' ./cmd/server`) | all 6 **ran** (none skipped), all 6 **FAIL**: second click made a new draft; draft held no slot; late capture without room was marked paid; duplicate person accepted; race gave `[201 201]`; My Events said `pending` for an expired draft |
+| Same six after the fix | 6/6 PASS. One test-fixture fix: the coupon's `valid_from` defaulted to the DB clock, which leads the API host's clock (Colima VM), so it read "not yet valid"; backdated in the fixture |
+| New `TestOfflineAndOnlineShareCapacity` (replays the offline.go transaction holding the lock while an online draft waits; commit → 409, rollback → 201) | PASS |
+| `go -C Backend test -race -p 1 -count=10 -run 'TestLastSlotRace…|TestOfflineAndOnline…|TestRepeatedContinue…' ./cmd/server` | pass, 10/10 |
+| `go -C Backend vet ./...`, `STAGEX_TEST_POSTGRES_URL=… go -C Backend test -p 1 -count=1 ./...` | pass (16 DB-backed tests in cmd/server plus tickets DB tests; 0 skipped) |
+| `go -C AdminBackend vet ./...`, `go -C AdminBackend test -count=1 ./...` | pass |
+| Migration 011, scratchpad `ckpt3/verify_011.sh`: (a) empty DB 001→011; (b) 001→010, representative legacy rows, then 011 | (a) applies; seed figures unchanged (128/200, 44/120). (b) counts 6 regs / 6 entries / 4 payments / 3 paid / 1 exception and ₹6.00 paid total **identical before and after**, statuses unchanged; `slots_prefilled` 128 (=129 − 1 offline); shared occupancy 132 (adds 2 paid online entries previously uncounted + live held draft); 2-day-old pending → expired, held keeps `held_until`; the legacy paid duplicate is listed in `v_registration_conflicts`, nothing deleted |
+
+**Fix found during verification:** the interrupted 011 backfill subtracted *all* paid entries from the legacy counter, which only ever counted offline entries; it now subtracts offline-backed entries only.
+
+**Behaviour now:** one payable draft per family/event (same selection → same draft and same open order; changed selection → old draft `discarded`); `expires_at` by clock (`REGISTRATION_DRAFT_TTL`, 15m); `DELETE /api/registrations/{id}` (idempotent, 404 other family); `409 already_registered`, `409 event_full`, `409 draft_expired`; late capture after expiry honoured only if places re-claimable, else one `payment_exceptions` row; every occupancy path takes `stagex_lock_event_capacity` before row locks; `events.slots_filled` no longer written, readers use `v_event_capacity`.
+
+**Open from slice 1:** Ops screen for `v_registration_conflicts` (built with the refund queue, slice 6). Admin registration counts (`oversight`, Event Admin dashboard) still count drafts; fixed with slice 6.
+
 ## Checkpoint 4 — Finish account flows and the Razorpay review pages
 
 - [ ] Recheck #1, B1, A5 and A7 on the current auth implementation. Fix mobile logout in Layout.jsx and expired sessions in Frontend/src/api/client.js. Verify production signup and account recovery. Exercise rate limits on auth, OTP, registration and hold paths, including normal use by a family. Confirm production responses never expose development OTPs.
