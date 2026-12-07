@@ -95,7 +95,7 @@ The deployment needs `PAYMENT_PROVIDER=razorpay`, `RAZORPAY_MODE=test`, and `PAY
 
 ### Checkpoint 3 record
 
-**Status: partial (in progress, 2026-12-07).** Database: a disposable `postgres:16-alpine` container, `stagex-ckpt3-testdb`, on 127.0.0.1:55433 (PostgreSQL 16.16). `stagex-merchant-acceptance-db` and `stagex-ckpt1-testdb` were not modified (read-only check: neither had 011 applied, so the untracked 011 could still be revised). `STAGEX_TEST_POSTGRES_URL=postgres://postgres@127.0.0.1:55433/postgres?sslmode=disable`.
+**Status: all six slices implemented and verified (2026-12-07); browser walkthrough and two owner decisions outstanding, see "Checkpoint 3 status and next actions".** Database: a disposable `postgres:16-alpine` container, `stagex-ckpt3-testdb`, on 127.0.0.1:55433 (PostgreSQL 16.16). `stagex-merchant-acceptance-db` and `stagex-ckpt1-testdb` were not modified (read-only check: neither had 011 applied, so the untracked 011 could still be revised). `STAGEX_TEST_POSTGRES_URL=postgres://postgres@127.0.0.1:55433/postgres?sslmode=disable`.
 
 **Report-ID mapping:** #4 (stacked pending drafts, never expire) → slice 1; #5 (same person twice / hold cap) → slice 1 (entries), slice 2 (seats); A1 (capacity ignores online sales, no enforcement) → slice 1; A2 ("Paid" label on pending) → slice 1 (API) + slice 3 (UI); #3 (no back navigation) → slice 3; #2/A3 (category type/fee dropped) → slice 5; #6 (no registration cancellation) → slice 6.
 
@@ -161,6 +161,69 @@ End-to-end with both real binaries on fresh DB `ckpt3_e2e` (scratchpad `ckpt3/e2
 | Seeded Nritya | n/a | `('Nehru Auditorium', True)` | n/a |
 
 Other runs: `go -C AdminBackend vet ./...` + `test` pass; full Backend DB suite pass; `npm --prefix Frontend run build`, `npm --prefix AdminFrontend ci && run build` OK. `npm ci` reported 6 audit findings (2 moderate, 4 high) in the AdminFrontend lockfile: pre-existing, not changed here.
+
+#### Slice 5: category type/fee edits: passed (`6e7d0bd`); catalogue decision open
+
+Reproduced from code: `EventWizard.jsx` only added new rows and deleted removed ones; an edited row's type or fee was dropped, and there was no update endpoint. Added `PATCH /admin/event/categories/{ecId}` and pure rule `DecideCategoryEdit` (7 unit cases): type in solo/duet/group, fee ≥ 0, **type locked once anyone holds an active entry** (409 `category_in_use`), fee changeable any time and pricing future registrations only. Removal is refused once any entry ever referenced the category. Edits take the event capacity lock, so they serialize with new drafts. The wizard saves edited rows; a saved row's category and age band are read-only. The participant page shows each category's type.
+
+End-to-end, both binaries, fresh DB `ckpt3_cat` (scratchpad `ckpt3/e2e_categories.sh`):
+
+| Case | Result |
+|---|---|
+| duet ₹2 → solo ₹3 before entries; reload | 200; admin `('solo', 3)`; public `[('solo', 3)]` |
+| Ops token on Event Admin route; type `trio`; fee −1 | 403; 400; 400 |
+| R1 paid at ₹3 (mock); R2 draft + order at ₹3 | paid; order amount 3 |
+| fee 3 → 5 after entries; solo → group; delete | 200; 409 `category_in_use`; 409 `category_in_use` |
+| R1 after the fee change | `paid total=3.00 paid=3.00` |
+| pay R2's open order after the fee change | 200 paid, `total=3.00 order=3.00` (existing order keeps its price) |
+| public fee / new quote | `[('solo', 5)]` / 5 |
+
+Option check: **solo** works end to end. **Multi-category** (one person in several categories in one checkout) is priced per entry (unit `TestEvaluateEligibility`, ec1 + ec2) and capacity counts each entry. **duet/group are labels only**: `participation_type` is not read by registration, so a "duet" entry registers one person at the per-entry fee with no partner or team. **Owner decision needed (catalogue):** either launch with solo categories only (hide duet/group in the wizard), or define duet/group pricing (per team or per person) and partner/team capture, which is new work. Until decided, do not publish duet/group categories.
+
+#### Slice 6: registration cancellation and Ops refund tracking: passed against a provisional policy
+
+**Provisional policy, pending merchant sign-off** (checkpoint 4 policy pages): only a paid registration is cancelled, whole registration only (no partial cancellation), family cut-off at the start of the event's first day (the same `tickets.EventNotStarted` rule ticket buyers get), refund = everything captured, made by hand and recorded by Ops. Ops may cancel after the cut-off. All of this sits in `registrations/cancel.go` (mirrored in `operationaladmin/registrationrefunds_logic.go`), so a different cut-off or refund amount is a one-place change.
+
+Built: migration 012 (cancellation + refund columns on `registrations`, bookings vocabulary); `POST /api/registrations/{id}/cancel` + reasons endpoint; My Events Cancel / "cancellation closed: why" / refund status text; Ops "Refunds & Exceptions" screen with the registration refund queue (search by phone, order, payment id, registration id or refund ref; completion needs a refund reference; reopen allowed), the existing payment-exception queue (it had an API but no screen), duplicate entries from `v_registration_conflicts` with "Cancel this one", and Ops cancellation by id. Financial history: all three event deletion paths (Ops delete, Ops archive, Event Admin delete) now refuse with 409 `event_has_history` when an event has any payment order, paid/cancelled registration or booking; Ops participant removal is a soft delete (entries and certificates kept) and is refused while the person has a live entry in an event that has not ended. Admin registration counts, the Event Admin roster and both event reports now exclude drafts; certificates require an active paid entry.
+
+| Run | Result |
+|---|---|
+| DB `TestCancelPaidRegistrationReleasesPlaceOnce` (eligible + repeated) | PASS: 200 `cancelled / pending_offline / 2`; filled 1 → 0; `cancelled_by=family`, reason and note stored; payment `pay_f1` kept; entry `cancelled`; repeat 409 `cannot_cancel` with nothing changed; My Events `cancelled`, refund pending ₹2, label "Change of plan"; the same person can enter again |
+| DB `TestCancelRefusals` (wrong family, invalid, ineligible, draft) | PASS: rival family 404; no reason 400; `other` without note 400; malformed id 404; event day 409 and My Events `canCancel=false` with a reason; unpaid draft 409; nothing written |
+| DB `TestCaptureRacingCancellation` (second capture webhook in parallel with the cancel, ×5, then replay of the settled payment) | PASS: always `cancelled`, exactly 1 exception (`pay_dup`), refund 2 (first payment only), filled 0. `-race -count=10`: 10/10 |
+| Capture racing **expiry** | covered by slice 1 `TestCaptureAfterDraftExpiry` (still passing) |
+| Unit: `TestCanCancel` (8), `TestValidateCancelRequest`, `TestRefundFor`, `TestServiceCancelValidatesBeforeTheDatabase`; admin `TestValidateRegistrationCancel` (6), `TestValidateRegistrationRefund` (7) | PASS |
+| `npm --prefix Frontend test` | 19/19 pass (1 new), 0 skipped; both frontend builds OK |
+| Full `go -C Backend test -p 1 -count=1 ./...` with the DB; `go -C Backend vet ./...`; `go -C AdminBackend vet ./...` + `test ./...` | pass |
+| Migration 012, scratchpad `ckpt3/verify_012.sh`: (a) empty 001→012; (b) 001→010 + slice 1 legacy rows + 011, snapshot, 012, snapshot | (a) applies. (b) registrations by status, entries, payments and `v_event_capacity` **identical before and after**; all 6 legacy rows `not_applicable` with empty cancellation fields. The one legacy `cancelled` row has 0 captured payments |
+
+End-to-end, both binaries, fresh DB `ckpt3_ref` (scratchpad `ckpt3/e2e_refunds.sh`; event X ₹3, children P1–P3, R1/R2 paid, R3 draft):
+
+| Case | Result |
+|---|---|
+| Counts with 2 paid + 1 draft | EA dashboard 2, EA event list 2, Ops oversight 2, EA roster `['paid','paid']` (capacity still 3: the live draft holds its place, by design) |
+| Family cancels R1; repeats | 200 `('cancelled','pending_offline',3)`; 409 `cannot_cancel`; filled 3 → 2 |
+| Ops queue | due list has R1 with amount 3, provider, order ref, reason, `family`; phone search 1, unknown 0; Event Admin 403 |
+| Record refund | no ref 400; `rfnd_fx1` 200 `('completed','rfnd_fx1','ops@stagex.test')`; again 409; family sees `('cancelled','completed','rfnd_fx1','family')` |
+| Event day | family cancel R2 409 "the event has started…"; Ops cancel R2 200 `pending_offline 3`; again 409; Ops cancel draft R3 409; family sees `cancelledBy=ops` (admin email never shown) |
+| Deletions | Ops delete X 409 `event_has_history`; Ops archive 409; EA delete 409; 3 registrations and 2 payments kept; EA delete of an event with no money 200 |
+| Participant removal | P3 (live draft) 409 `participant_has_entries`; P1 200 → `deleted_at` set, 1 entry kept; unknown id 404 |
+| Conflicts / exceptions | legacy duplicate for P2 listed `('Child Two', 2, ['paid','paid'])`; Ops "cancel this one" 200 (`not_applicable`: fixture had no payment); list empty after. Exception `pay_fx` found by search, marked refunded `rfnd_fx3` 200 |
+
+**Production audit to run before deploying 012** (read-only, owner: whoever runs the release): `SELECT r.id FROM registrations r WHERE r.status='cancelled' AND EXISTS (SELECT 1 FROM payments p WHERE p.registration_id=r.id AND p.status='success')`. Any row is a legacy cancellation with captured money that 012 marks `not_applicable`; Ops must set its refund state by hand.
+
+### Checkpoint 3 status and next actions
+
+**Status: implementation complete and verified by automated and API end-to-end tests; checkpoint not yet passed.** Pass-criteria mapping: one payable draft (slice 1), last-place race (slice 1), two tabs vs family cap (slice 2), category edit survives reload and existing orders keep their price (slice 5), eligible / ineligible / repeated / wrong-family cancellation and capture racing expiry and cancellation (slices 1 and 6), My Events, inventory and Ops records matched after each case (tables above).
+
+Outstanding, in order:
+
+1. **Browser walkthrough** of the slice 3–6 screens (participant: My Events statuses, resume, discard, cancel, Back links on registration and booking; admin: Venue tab, wizard type/fee edit, Refunds & Exceptions). Owner: engineering (next session). Needs the stack running (Colima) or both Vite dev servers against the test binaries.
+2. **Merchant policy decision**: cancellation cut-off, refund amount (full, partial or fee-deducted), refund timeline, and who processes refunds. Owner: business owner / Operations. The provisional rules above apply until then; they are also input to the checkpoint 4 Cancellation and Refunds page.
+3. **Catalogue decision**: solo-only launch, or define duet/group (slice 5). Owner: business owner.
+4. Pre-existing, not addressed here: 6 npm audit findings in the AdminFrontend lockfile; `AdminBackend/scripts` PowerShell smoke scripts (checkpoint 4); event start dates are compared at UTC midnight, the same as ticket cancellation (an IST cut-off would be 05:30 IST); flag with the policy decision.
+
+Checkpoint 2 remains open (merchant Test Mode evidence for both purchases; owner: merchant account holder).
 
 ## Checkpoint 4 — Finish account flows and the Razorpay review pages
 
