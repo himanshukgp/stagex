@@ -119,6 +119,49 @@ Resumed from interrupted, uncommitted work: migration 011 and `registration_draf
 
 **Open from slice 1:** Ops screen for `v_registration_conflicts` (built with the refund queue, slice 6). Admin registration counts (`oversight`, Event Admin dashboard) still count drafts; fixed with slice 6.
 
+#### Slice 2: ten-seat family cap across holds and bookings: passed
+
+The cap counted only `booked` seats. It now counts booked seats plus the family's live holds on other seats, judged by `tickets.Availability` (time + payment grace, gotcha 12) through the new pure `LiveHoldsOf`; refusal is `409 seat_limit`. The existing per-family advisory lock serializes a family's parallel holds.
+
+| Run | Result |
+|---|---|
+| New DB tests `TestFamilySeatLimitCountsLiveHolds` (two tabs; re-hold own seats; other family unaffected; lapse frees allowance), `…CountsBookedPlusHeld` (9 booked + 1 held = limit), `…ParallelTabs` (6 + 6 at once) | 3/3 PASS. Red check: with the hold count disabled all 3 FAIL (second tab 201, 11th seat 201, parallel `[201 201]`) |
+| `go -C Backend test -race -p 1 -count=10 -run TestFamilySeatLimitParallelTabs ./cmd/server` | pass 10/10 |
+| Unit `TestLiveHoldsOfUsesTheTimeRule` (live, lapsed, in grace, grace over, other family, booked) | PASS |
+
+Audit before constraints: no new database constraint was added (the cap is enforced under the lock), so no existing hold or booking can violate a migration; lapsed holds count as free by the clock rule.
+
+#### Slice 3: participant status and navigation: passed (UI browser walkthrough pending)
+
+My Events: Awaiting payment / Expired / Paid / Cancelled (never "Paid" for a draft), with Complete payment and Discard. Resume resubmits the listed selection; the server returns the same draft and open order. Event page: Back to Discover; Back from Payment keeps the draft; Discard; "places held until"; `draft_expired` drops back to step 0 with the selection intact. Booking: Back to the event; Back to seats keeps the hold (an unchanged selection skips re-claiming, a changed one is held first and then the old group released); Back to review keeps the booking. Back is hidden while a gateway payment is being verified.
+
+| Run | Result |
+|---|---|
+| DB `TestResumeFromMyEventsReusesDraftAndOrder` (My Events data → same draft id, same order, one gateway order; discard hides it) | PASS |
+| `npm --prefix Frontend test` | 18/18 pass (3 new in `test/registration-status.test.js`), 0 skipped |
+| `npm --prefix Frontend run build` | OK |
+| Browser walkthrough of these screens | **not yet run**: scheduled with the slice 5/6 UI so one session covers all participant and admin flows |
+
+#### Slice 4: event-to-venue assignment: passed
+
+Trace: `events.hall_id` (migration 002) is read by tickets, P&L and seat reports, but **no admin path wrote it**; `eventops.go` only reads `hall.base_rate`. Only seeded events had venues. Added `GET/PUT /admin/ops/events/{id}/venue` (Ops; Event Admin 403), pure rule `DecideVenueChange` (unit-tested, 8 cases), an Ops event hub "Venue" tab, and participant `venue` + `seatsAvailable` on event detail. Reassignment is refused while the current hall has live holds (`OccupancyStatus`) or active bookings; the event row is `FOR UPDATE` in the change and `FOR SHARE` in `HoldSeats`, so they cannot interleave. Online events cannot take a venue, and seat map/holds refuse them.
+
+End-to-end with both real binaries on fresh DB `ckpt3_e2e` (scratchpad `ckpt3/e2e_venue.sh`). Fixtures: hall A = seeded "Nehru Auditorium" (published, 478 seats), hall B = "Fixture Hall B" (published, 4 seats at ₹3); events X (on-stage, no venue), Y (on-stage), Z (online), seeded Nritya. IDs are regenerated per run; the last run's are in the script output.
+
+| Case | Admin | Public detail | Booking |
+|---|---|---|---|
+| X before assignment | venue `hallId=''` | `venue=None, seatsAvailable=False` | seat map 404 |
+| Event Admin assigns X | 403 | n/a | n/a |
+| Ops assigns X → B, reload | 200; reload `('Fixture Hall B','published',locked=False)` | `('Fixture Hall B', True)` | seat map 200, hall B, 4 seats; hold B1 201 |
+| Y → A (different hall) | 200 | `('Nehru Auditorium', True)` | seat map 200, 478 seats; hall-B seat on Y → 400 "not on sale for this event" |
+| Z (online) → A | 400 | `venue=None, seatsAvailable=False` | seat map 404 |
+| X → A with live hold | 409 `venue_locked`; venue `(locked=True, holds=1, bookings=0)`; same-venue re-save 200; hold still on hall B | n/a | n/a |
+| Y → B with a confirmed booking | 409 "1 active booking(s) and 0 held seat(s)" | n/a | n/a |
+| X → A after its hold lapsed | 200 | n/a | n/a |
+| Seeded Nritya | n/a | `('Nehru Auditorium', True)` | n/a |
+
+Other runs: `go -C AdminBackend vet ./...` + `test` pass; full Backend DB suite pass; `npm --prefix Frontend run build`, `npm --prefix AdminFrontend ci && run build` OK. `npm ci` reported 6 audit findings (2 moderate, 4 high) in the AdminFrontend lockfile: pre-existing, not changed here.
+
 ## Checkpoint 4 — Finish account flows and the Razorpay review pages
 
 - [ ] Recheck #1, B1, A5 and A7 on the current auth implementation. Fix mobile logout in Layout.jsx and expired sessions in Frontend/src/api/client.js. Verify production signup and account recovery. Exercise rate limits on auth, OTP, registration and hold paths, including normal use by a family. Confirm production responses never expose development OTPs.
