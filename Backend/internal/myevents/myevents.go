@@ -21,7 +21,11 @@ type RegisteredEvent struct {
 	EventName      string       `json:"eventName"`
 	City           string       `json:"city"`
 	StartDate      time.Time    `json:"startDate"`
-	Status         string       `json:"status"` // registration status
+	// Status is the registration's real state: pending (an unpaid draft,
+	// payable until ExpiresAt), expired (a draft whose deadline passed), paid
+	// or cancelled. Discarded drafts are not listed at all.
+	Status         string       `json:"status"`
+	ExpiresAt      *time.Time   `json:"expiresAt,omitempty"`
 	EventStatus    string       `json:"eventStatus"`
 	Total          float64      `json:"total"`
 	Entries        []EntryBrief `json:"entries"`
@@ -70,10 +74,15 @@ func NewService(pool *pgxpool.Pool) *Service { return &Service{pool: pool} }
 // entries attached.
 func (s *Service) List(ctx context.Context, familyID string) ([]RegisteredEvent, error) {
 	rows, err := s.pool.Query(ctx, `
-		SELECT r.id, e.id, e.name, e.city, e.start_date, r.status, e.status, r.total
+		SELECT r.id, e.id, e.name, e.city, e.start_date,
+		       CASE WHEN r.status IN ('pending','held')
+		            THEN CASE WHEN COALESCE(r.expires_at > now(), false) THEN 'pending' ELSE 'expired' END
+		            ELSE r.status END,
+		       CASE WHEN r.status IN ('pending','held') THEN r.expires_at END,
+		       e.status, r.total
 		FROM registrations r
 		JOIN events e ON e.id = r.event_id
-		WHERE r.family_id = $1
+		WHERE r.family_id = $1 AND r.status <> 'discarded'
 		ORDER BY r.created_at DESC`, familyID)
 	if err != nil {
 		return nil, err
@@ -86,7 +95,7 @@ func (s *Service) List(ctx context.Context, familyID string) ([]RegisteredEvent,
 	for rows.Next() {
 		var re RegisteredEvent
 		if err := rows.Scan(&re.RegistrationID, &re.EventID, &re.EventName, &re.City,
-			&re.StartDate, &re.Status, &re.EventStatus, &re.Total); err != nil {
+			&re.StartDate, &re.Status, &re.ExpiresAt, &re.EventStatus, &re.Total); err != nil {
 			return nil, err
 		}
 		re.Entries = []EntryBrief{}

@@ -82,7 +82,8 @@ type eventService struct{ pool *pgxpool.Pool }
 func (s eventService) listMine(ctx context.Context, adminID string) ([]Event, error) {
 	rows, err := s.pool.Query(ctx, `
 		SELECT e.id, e.name, e.tagline, e.city, e.mode, e.rounds, e.fee, e.slots_total,
-		       e.slots_filled, e.start_date, e.end_date, e.status, e.cover_gradient,
+		       (SELECT cap.slots_filled FROM v_event_capacity cap WHERE cap.event_id = e.id),
+		       e.start_date, e.end_date, e.status, e.cover_gradient,
 		       COALESCE(e.rounds_detail,'[]'), COALESCE(e.rubric,'[]'), COALESCE(e.judge_ids,'[]'),
 		       (SELECT COUNT(*) FROM registrations r WHERE r.event_id = e.id)
 		FROM events e WHERE e.created_by = $1 ORDER BY e.start_date DESC`, adminID)

@@ -237,7 +237,13 @@ paths:
     post:
       tags: [Registrations]
       security: [{ bearerAuth: [] }]
-      summary: Create a multi-entry registration (eligibility + pricing)
+      summary: Create (or reuse) the family's payable draft for an event
+      description: >
+        A draft reserves its places until expiresAt (REGISTRATION_DRAFT_TTL, default 15m).
+        Repeating the same selection (people, categories, coupon, total) returns the same
+        draft, so refresh or double-click never stacks drafts. A different selection
+        discards the family's other active drafts for the event. Capacity is shared with
+        offline entries and checked under one per-event lock.
       requestBody:
         required: true
         content:
@@ -257,8 +263,21 @@ paths:
                       personId: { type: string }
                       eventCategoryId: { type: string }
       responses:
-        "201": { description: Created (pending payment) }
+        "201": { description: "Draft (status pending, with expiresAt): new or reused" }
+        "400": { description: "bad_request — e.g. the same person twice in one category" }
         "403": { description: "sales_closed — collections are closed (PAYMENT_COLLECTIONS)" }
+        "409": { description: "already_registered — a person already holds an active entry in that category; event_full — not enough places" }
+  /api/registrations/{id}:
+    delete:
+      tags: [Registrations]
+      security: [{ bearerAuth: [] }]
+      summary: Discard an unpaid draft and release its places (idempotent; works while sales are closed)
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses:
+        "200": { description: "{id, status: discarded}" }
+        "404": { description: Not this family's registration }
+        "409": { description: "not_a_draft — paid or cancelled registrations cannot be discarded" }
   /api/registrations/quote:
     post:
       tags: [Registrations]
@@ -307,6 +326,7 @@ paths:
       responses:
         "201": { description: "Order: orderRef, amount, amountPaise, currency, provider, keyId, mode" }
         "403": { description: sales_closed }
+        "409": { description: "draft_expired — the draft lapsed; start again (a capture that still lands is honoured if its places can be re-claimed, otherwise filed for refund)" }
         "429": { description: Attempts locked }
   /api/payments/verify:
     post:

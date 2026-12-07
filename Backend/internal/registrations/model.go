@@ -7,17 +7,24 @@ package registrations
 import "time"
 
 // Registration is one checkout for a family against an event.
+//
+// A pending registration is a DRAFT: it reserves its places and is payable
+// only until ExpiresAt. Expiry is judged by the clock (like seat holds), so a
+// draft lapses without anything having to run. A family has at most one
+// active draft per event: repeating the same selection returns it, and a
+// different selection discards it (status "discarded", history kept).
 type Registration struct {
-	ID         string    `json:"id"`
-	FamilyID   string    `json:"familyId"`
-	EventID    string    `json:"eventId"`
-	Status     string    `json:"status"`
-	CouponCode string    `json:"couponCode,omitempty"`
-	Subtotal   float64   `json:"subtotal"`
-	Discount   float64   `json:"discount"`
-	Total      float64   `json:"total"`
-	Entries    []Entry   `json:"entries"`
-	CreatedAt  time.Time `json:"createdAt"`
+	ID         string     `json:"id"`
+	FamilyID   string     `json:"familyId"`
+	EventID    string     `json:"eventId"`
+	Status     string     `json:"status"`
+	CouponCode string     `json:"couponCode,omitempty"`
+	Subtotal   float64    `json:"subtotal"`
+	Discount   float64    `json:"discount"`
+	Total      float64    `json:"total"`
+	Entries    []Entry    `json:"entries"`
+	ExpiresAt  *time.Time `json:"expiresAt,omitempty"`
+	CreatedAt  time.Time  `json:"createdAt"`
 }
 
 // Entry is one person in one event category.

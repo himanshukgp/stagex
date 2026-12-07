@@ -74,6 +74,19 @@ func (s offlineService) addOffline(ctx context.Context, adminID string, req offl
 	}
 	defer tx.Rollback(ctx) //nolint:errcheck
 
+	// Offline and online entries share ONE capacity. stagex_claim_capacity
+	// (participant migration 011) takes the event's capacity lock, held until
+	// commit, and counts paid entries, live online drafts and earlier offline
+	// entries alike, so a walk-in can never oversell against a buyer racing
+	// for the last place online.
+	var room bool
+	if err := tx.QueryRow(ctx, `SELECT stagex_claim_capacity($1, 1)`, eventID).Scan(&room); err != nil {
+		return nil, err
+	}
+	if !room {
+		return nil, httpx.NewError(http.StatusConflict, "event_full", "this event has no places left")
+	}
+
 	// Find or create the family account for this phone.
 	// Sign-up phones are unverified during the demo, so a self-registered account
 	// may not belong to this family. Never attach a walk-in participant to one.
@@ -115,10 +128,7 @@ func (s offlineService) addOffline(ctx context.Context, adminID string, req offl
 		VALUES ($1,$2,$3,$4)`, regID, personID, req.EventCategoryID, code); err != nil {
 		return nil, err
 	}
-	if _, err := tx.Exec(ctx,
-		`UPDATE events SET slots_filled = slots_filled + 1 WHERE id=$1`, eventID); err != nil {
-		return nil, err
-	}
+	// No counter to bump: the new paid entry is what v_event_capacity counts.
 
 	if err := tx.Commit(ctx); err != nil {
 		return nil, err

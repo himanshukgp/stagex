@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"math"
 	"math/big"
+	"regexp"
 	"strings"
 	"time"
 
@@ -20,26 +21,49 @@ type CouponValidator interface {
 	Validate(ctx context.Context, code string, subtotal float64, eventID string) (coupons.ValidationResult, error)
 }
 
+// DefaultDraftTTL is how long a registration draft reserves its places and
+// stays payable. It mirrors the seat-hold default (SEAT_HOLD_TTL).
+const DefaultDraftTTL = 15 * time.Minute
+
 // Service orchestrates a registration: resolve → eligibility → price → persist.
 type Service struct {
-	repo    Repository
-	coupons CouponValidator
-	sales   *sales.Gate // nil = collections closed
-	now     func() time.Time
+	repo     Repository
+	coupons  CouponValidator
+	sales    *sales.Gate // nil = collections closed
+	draftTTL time.Duration
+	now      func() time.Time
 }
 
 // UseSales wires the server-side collections switch. Without it, Create
 // refuses every new registration.
 func (s *Service) UseSales(g *sales.Gate) { s.sales = g }
 
+// UseDraftTTL overrides DefaultDraftTTL (REGISTRATION_DRAFT_TTL).
+func (s *Service) UseDraftTTL(d time.Duration) {
+	if d > 0 {
+		s.draftTTL = d
+	}
+}
+
 // NewService builds a registrations Service.
 func NewService(repo Repository, cv CouponValidator) *Service {
-	return &Service{repo: repo, coupons: cv, now: time.Now}
+	return &Service{repo: repo, coupons: cv, draftTTL: DefaultDraftTTL, now: time.Now}
 }
 
 // Create validates every requested entry, prices the order (applying a coupon
-// if given) and persists a pending registration ready for payment. It starts a
-// purchase, so it is refused while collections are closed.
+// if given) and returns the family's payable draft for that selection. It
+// starts a purchase, so it is refused while collections are closed.
+//
+// Inside one transaction holding the event's capacity lock:
+//  1. an unexpired draft with the SAME selection (people, categories, coupon
+//     and total) is returned as is, so refresh, double-click and back/forward
+//     never stack drafts and an open payment order survives;
+//  2. any other active draft of this family for the event is discarded,
+//     releasing its places (a changed selection replaces the old one);
+//  3. a person who already holds an active entry in a category is refused
+//     (409 already_registered);
+//  4. the event must have room for every entry (409 event_full), counted by
+//     the one shared rule in v_event_capacity, which offline entries use too.
 func (s *Service) Create(ctx context.Context, familyID string, req createRequest) (*Registration, error) {
 	if err := s.sales.Require(); err != nil {
 		return nil, err
@@ -48,10 +72,84 @@ func (s *Service) Create(ctx context.Context, familyID string, req createRequest
 	if err != nil {
 		return nil, err
 	}
-	if err := s.repo.Create(ctx, reg); err != nil {
+	var out *Registration
+	err = s.repo.WithEventLock(ctx, familyID, reg.EventID, func(st DraftStore) error {
+		drafts, err := st.ActiveDrafts(ctx)
+		if err != nil {
+			return err
+		}
+		var stale []string
+		for i := range drafts {
+			if out == nil && sameSelection(&drafts[i], reg) {
+				out = &drafts[i]
+				continue
+			}
+			stale = append(stale, drafts[i].ID)
+		}
+		if err := st.Discard(ctx, stale); err != nil {
+			return err
+		}
+		if out != nil {
+			return nil
+		}
+		clash, err := st.Conflict(ctx, reg.Entries)
+		if err != nil {
+			return err
+		}
+		if clash != "" {
+			return httpx.NewError(409, "already_registered", clash)
+		}
+		room, err := st.Claim(ctx, len(reg.Entries))
+		if err != nil {
+			return err
+		}
+		if !room {
+			return httpx.NewError(409, "event_full", "this event has no places left for that many participants")
+		}
+		if err := st.Insert(ctx, reg, s.draftTTL); err != nil {
+			return err
+		}
+		out = reg
+		return nil
+	})
+	if err != nil {
 		return nil, err
 	}
-	return reg, nil
+	return out, nil
+}
+
+// Discard abandons an unpaid draft and releases its places at once. It works
+// while collections are closed: letting go of a place is never a purchase.
+// A payment captured later for a discarded draft is filed for refund by the
+// payments service, never silently honoured.
+func (s *Service) Discard(ctx context.Context, familyID, regID string) (string, error) {
+	if !uuidPattern.MatchString(regID) {
+		return "", httpx.ErrNotFound("registration not found")
+	}
+	return s.repo.Discard(ctx, familyID, regID)
+}
+
+var uuidPattern = regexp.MustCompile(`^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$`)
+
+// sameSelection reports whether an existing draft is exactly what the family
+// is asking for again: same coupon, same total and the same set of
+// (person, category) pairs, in any order.
+func sameSelection(draft, want *Registration) bool {
+	if draft.CouponCode != want.CouponCode || draft.Total != want.Total || len(draft.Entries) != len(want.Entries) {
+		return false
+	}
+	pairs := map[[2]string]int{}
+	for _, en := range draft.Entries {
+		pairs[[2]string{en.PersonID, en.EventCategoryID}]++
+	}
+	for _, en := range want.Entries {
+		k := [2]string{en.PersonID, en.EventCategoryID}
+		if pairs[k] == 0 {
+			return false
+		}
+		pairs[k]--
+	}
+	return true
 }
 
 // Quote returns exactly what Create would charge — same eligibility, entries
@@ -77,9 +175,15 @@ func (s *Service) price(ctx context.Context, familyID string, req createRequest)
 		return nil, httpx.ErrBadRequest("select at least one participant")
 	}
 
-	// Resolve each requested entry into a full context.
+	// Resolve each requested entry into a full context. One checkout may
+	// enter a person in several categories, but never twice in one.
 	contexts := make([]entryContext, 0, len(req.Entries))
+	seen := map[createEntryInput]bool{}
 	for _, in := range req.Entries {
+		if seen[in] {
+			return nil, httpx.ErrBadRequest("each participant can be entered in a category only once")
+		}
+		seen[in] = true
 		ec, err := s.repo.LoadEntryContext(ctx, familyID, in.PersonID, in.EventCategoryID)
 		if err != nil {
 			return nil, err

@@ -109,6 +109,7 @@ func main() {
 	// Registrations (protected) — reuses the coupon service for pricing
 	regSvc := registrations.NewService(registrations.NewPgRepository(pool), couponSvc)
 	regSvc.UseSales(salesGate)
+	regSvc.UseDraftTTL(cfg.RegistrationDraftTTL)
 	registrations.RegisterRoutes(mux, registrations.NewController(regSvc), protect)
 
 	// The default demo uses local payments; both checkout types share one configured gateway.

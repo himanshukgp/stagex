@@ -32,6 +32,7 @@ const (
 	ReasonTotalChanged    = "the purchase total changed after the payment order was created"
 	ReasonSeatsReleased   = "the seats were released before the payment completed"
 	ReasonOrderSuperseded = "the payment order was no longer open when the payment was captured"
+	ReasonDraftExpired    = "the registration expired and its place was taken before the payment was captured"
 )
 
 // Exception is one captured payment that could not be fulfilled.

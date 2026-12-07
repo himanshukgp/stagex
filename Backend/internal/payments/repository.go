@@ -14,6 +14,9 @@ import (
 type regInfo struct {
 	Total  float64
 	Status string
+	// Expired is true for a pending/held draft whose expires_at has passed
+	// (database clock). It no longer holds its places or accepts new orders.
+	Expired bool
 }
 
 type paymentRecord struct {
@@ -32,6 +35,10 @@ type ledger interface {
 	SetRegistrationStatus(context.Context, string, *time.Time) error
 	// FileException records captured money this registration cannot take.
 	FileException(ctx context.Context, order paymentRecord, paymentID, reason string) error
+	// Revive reports whether an EXPIRED draft can still be honoured: the event
+	// has room for its entries again and none of its people has meanwhile
+	// taken the same category elsewhere. Runs under the event capacity lock.
+	Revive(context.Context) (bool, error)
 }
 
 type Repository interface {
@@ -44,21 +51,33 @@ type pgRepository struct{ pool *pgxpool.Pool }
 func NewPgRepository(pool *pgxpool.Pool) Repository { return &pgRepository{pool} }
 
 type pgLedger struct {
-	tx    pgx.Tx
-	regID string
+	tx             pgx.Tx
+	regID, eventID string
 }
 
+// WithRegistration locks the registration's event capacity and THEN the
+// registration row, the same order every occupancy-changing path uses
+// (drafts, discards, offline entries), so they serialize without deadlocks.
 func (r *pgRepository) WithRegistration(ctx context.Context, regID, familyID string, fn func(*regInfo, ledger) error) error {
 	return pgx.BeginFunc(ctx, r.pool, func(tx pgx.Tx) error {
-		var reg regInfo
-		err := tx.QueryRow(ctx, `SELECT total,status FROM registrations WHERE id=$1 AND family_id=$2 FOR UPDATE`, regID, familyID).Scan(&reg.Total, &reg.Status)
+		var eventID string
+		err := tx.QueryRow(ctx, `SELECT event_id FROM registrations WHERE id=$1 AND family_id=$2`, regID, familyID).Scan(&eventID)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return httpx.ErrNotFound("registration not found")
 		}
 		if err != nil {
 			return err
 		}
-		return fn(&reg, &pgLedger{tx, regID})
+		if _, err := tx.Exec(ctx, `SELECT stagex_lock_event_capacity($1)`, eventID); err != nil {
+			return err
+		}
+		var reg regInfo
+		if err := tx.QueryRow(ctx, `SELECT total, status,
+				status IN ('pending','held') AND NOT COALESCE(expires_at > now(), false)
+			FROM registrations WHERE id=$1 FOR UPDATE`, regID).Scan(&reg.Total, &reg.Status, &reg.Expired); err != nil {
+			return err
+		}
+		return fn(&reg, &pgLedger{tx, regID, eventID})
 	})
 }
 
@@ -116,9 +135,34 @@ func (l *pgLedger) MarkMockPaymentsPaid(ctx context.Context) error {
 	return err
 }
 
+// SetRegistrationStatus moves the registration on. A mock "held" retry
+// window also keeps the draft payable (and its places reserved) until then.
 func (l *pgLedger) SetRegistrationStatus(ctx context.Context, status string, heldUntil *time.Time) error {
-	_, err := l.tx.Exec(ctx, `UPDATE registrations SET status=$2,held_until=$3,updated_at=now() WHERE id=$1`, l.regID, status, heldUntil)
+	_, err := l.tx.Exec(ctx, `UPDATE registrations SET status=$2, held_until=$3,
+		expires_at = CASE WHEN $3::timestamptz IS NULL THEN expires_at ELSE GREATEST(expires_at, $3::timestamptz) END,
+		updated_at=now() WHERE id=$1`, l.regID, status, heldUntil)
 	return err
+}
+
+func (l *pgLedger) Revive(ctx context.Context) (bool, error) {
+	var taken bool
+	if err := l.tx.QueryRow(ctx, `
+		SELECT EXISTS (
+			SELECT 1 FROM entries mine
+			JOIN entries other ON other.person_id = mine.person_id
+			                  AND other.event_category_id = mine.event_category_id
+			                  AND other.registration_id <> mine.registration_id
+			                  AND other.status = 'active'
+			JOIN registrations r ON r.id = other.registration_id
+			WHERE mine.registration_id = $1 AND mine.status = 'active'
+			  AND (r.status = 'paid' OR (r.status IN ('pending','held') AND r.expires_at > now())))`,
+		l.regID).Scan(&taken); err != nil || taken {
+		return false, err
+	}
+	var room bool
+	err := l.tx.QueryRow(ctx, `SELECT stagex_claim_capacity($1,
+		(SELECT count(*)::int FROM entries WHERE registration_id=$2 AND status='active'))`, l.eventID, l.regID).Scan(&room)
+	return room, err
 }
 
 func (l *pgLedger) FileException(ctx context.Context, p paymentRecord, paymentID, reason string) error {

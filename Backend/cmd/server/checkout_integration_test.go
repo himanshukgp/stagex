@@ -25,6 +25,7 @@ import (
 	"time"
 
 	"github.com/iig/stagex/backend/internal/coupons"
+	"github.com/iig/stagex/backend/internal/myevents"
 	"github.com/iig/stagex/backend/internal/payments"
 	"github.com/iig/stagex/backend/internal/platform/auth"
 	"github.com/iig/stagex/backend/internal/platform/database"
@@ -196,6 +197,7 @@ func newCheckoutHarness(t *testing.T) *checkoutHarness {
 	registrations.RegisterRoutes(h.mux, registrations.NewController(h.draftSvc), h.tokens.Middleware)
 	payments.RegisterRoutes(h.mux, payments.NewController(h.regSvc), h.tokens.Middleware)
 	tickets.RegisterRoutes(h.mux, tickets.NewController(h.ticketSvc), h.tokens.Middleware)
+	myevents.RegisterRoutes(h.mux, myevents.NewController(myevents.NewService(db)), h.tokens.Middleware)
 	h.mux.Handle("POST /api/payments/webhook", razorpay.Webhook(fixtureHookKey, h.regSvc.SettleWebhook, h.ticketSvc.SettleWebhook))
 	return h
 }
@@ -232,17 +234,13 @@ func (h *checkoutHarness) count(q string, args ...any) int {
 	return n
 }
 
-// call sends one request and returns the decoded data envelope (or the error
-// body's code for a failure).
-func (h *checkoutHarness) call(method, path, token string, body any, want int) fields {
-	h.t.Helper()
+// serve sends one request through the mux. It never calls t.Fatal, so it is
+// safe from the goroutines of a race test.
+func (h *checkoutHarness) serve(method, path, token string, body any) *httptest.ResponseRecorder {
 	var reader io.Reader = http.NoBody
 	var raw []byte
 	if body != nil {
-		var err error
-		if raw, err = json.Marshal(body); err != nil {
-			h.t.Fatal(err)
-		}
+		raw, _ = json.Marshal(body)
 		reader = bytes.NewReader(raw)
 	}
 	req := httptest.NewRequest(method, path, reader)
@@ -254,6 +252,30 @@ func (h *checkoutHarness) call(method, path, token string, body any, want int) f
 	}
 	w := httptest.NewRecorder()
 	h.mux.ServeHTTP(w, req)
+	return w
+}
+
+// status returns only the HTTP code (goroutine-safe).
+func (h *checkoutHarness) status(method, path, token string, body any) int {
+	return h.serve(method, path, token, body).Code
+}
+
+// list decodes a response whose data is an array.
+func (h *checkoutHarness) list(path, token string) []map[string]any {
+	h.t.Helper()
+	w := h.serve("GET", path, token, nil)
+	var env struct{ Data []map[string]any }
+	if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &env) != nil {
+		h.t.Fatalf("GET %s: HTTP %d: %s", path, w.Code, w.Body.String())
+	}
+	return env.Data
+}
+
+// call sends one request and returns the decoded data envelope (or the error
+// body's code for a failure).
+func (h *checkoutHarness) call(method, path, token string, body any, want int) fields {
+	h.t.Helper()
+	w := h.serve(method, path, token, body)
 	if w.Code != want {
 		h.t.Fatalf("%s %s: HTTP %d, wanted %d: %s", method, path, w.Code, want, w.Body.String())
 	}

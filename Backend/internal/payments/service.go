@@ -68,6 +68,12 @@ func (s *Service) CreateOrder(ctx context.Context, familyID, regID string) (*Ord
 		if reg.Status != "pending" && reg.Status != "held" {
 			return httpx.ErrConflict("registration is not open for payment")
 		}
+		// An expired draft no longer holds its places, so it cannot start (or
+		// resume) a payment, even if the event still has room: the family
+		// starts again and the capacity check runs afresh.
+		if reg.Expired {
+			return errDraftExpired()
+		}
 		var paise int64
 		if reg.Total != 0 {
 			var err error
@@ -164,9 +170,12 @@ func (s *Service) SettleWebhook(ctx context.Context, orderID, paymentID string) 
 //  3. otherwise the Payments API must show a full INR capture of the stored
 //     amount — a not-yet-captured payment is "pending", not an error;
 //  4. captured money for a registration that can no longer take it (already
-//     paid by another payment, cancelled, or repriced) is filed as ONE payment
-//     exception for Ops to refund, and the buyer is told so;
-//  5. otherwise the order and registration are marked paid.
+//     paid by another payment, cancelled or discarded, or repriced) is filed
+//     as ONE payment exception for Ops to refund, and the buyer is told so;
+//  5. a capture that lands after the draft EXPIRED is honoured only if its
+//     places can be claimed again (room, and no duplicate entry since);
+//     otherwise it too becomes a refund exception;
+//  6. otherwise the order and registration are marked paid.
 func (s *Service) settle(ctx context.Context, familyID, regID string, proof razorpay.Proof, webhook bool) (*ConfirmResult, error) {
 	result := &ConfirmResult{Status: "paid", RegistrationID: regID}
 	err := s.repo.WithRegistration(ctx, regID, familyID, func(reg *regInfo, l ledger) error {
@@ -226,6 +235,14 @@ func (s *Service) settle(ctx context.Context, familyID, regID string, proof razo
 			reason = paymentexceptions.ReasonPurchaseClosed
 		case p.Amount != reg.Total:
 			reason = paymentexceptions.ReasonTotalChanged
+		case reg.Expired:
+			ok, err := l.Revive(ctx)
+			if err != nil {
+				return err
+			}
+			if !ok {
+				reason = paymentexceptions.ReasonDraftExpired
+			}
 		}
 		if reason != "" {
 			result.Status = "refund_due"
@@ -267,6 +284,9 @@ func (s *Service) Confirm(ctx context.Context, familyID, regID string, success b
 		if reg.Status != "pending" && reg.Status != "held" {
 			return httpx.ErrConflict("registration is not open for payment")
 		}
+		if reg.Expired {
+			return errDraftExpired()
+		}
 		open, err := l.CheckoutOrder(ctx, "")
 		if err != nil {
 			return err
@@ -299,6 +319,10 @@ func (s *Service) Confirm(ctx context.Context, familyID, regID string, success b
 		return nil, err
 	}
 	return res, nil
+}
+
+func errDraftExpired() error {
+	return httpx.NewError(409, "draft_expired", "this registration expired before payment — start again from the event page")
 }
 
 type MockProvider struct{}

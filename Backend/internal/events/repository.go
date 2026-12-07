@@ -30,9 +30,12 @@ func NewPgRepository(pool *pgxpool.Pool) Repository {
 func (r *pgRepository) List(ctx context.Context, f Filter) ([]Event, error) {
 	// Build the query with positional args; filters are optional and only
 	// applied when set, keeping the SQL injection-safe via parameterization.
+	// slots_filled comes from v_event_capacity, the one occupancy rule
+	// (paid + live drafts + offline); the events column is no longer written.
 	q := `
 		SELECT e.id, e.name, e.tagline, e.city, e.mode, e.rounds, e.fee,
-		       e.slots_total, e.slots_filled, e.start_date, e.end_date,
+		       e.slots_total, (SELECT cap.slots_filled FROM v_event_capacity cap WHERE cap.event_id = e.id),
+		       e.start_date, e.end_date,
 		       e.status, e.cover_gradient, COALESCE(et.name,'')
 		FROM events e
 		LEFT JOIN admin_event_types et ON et.id = e.event_type_id
@@ -76,7 +79,8 @@ func (r *pgRepository) List(ctx context.Context, f Filter) ([]Event, error) {
 func (r *pgRepository) GetByID(ctx context.Context, id string) (*Event, error) {
 	row := r.pool.QueryRow(ctx, `
 		SELECT e.id, e.name, e.tagline, e.city, e.mode, e.rounds, e.fee,
-		       e.slots_total, e.slots_filled, e.start_date, e.end_date,
+		       e.slots_total, (SELECT cap.slots_filled FROM v_event_capacity cap WHERE cap.event_id = e.id),
+		       e.start_date, e.end_date,
 		       e.status, e.cover_gradient, COALESCE(et.name,''),
 		       e.rounds_detail, e.rubric, e.judge_ids
 		FROM events e

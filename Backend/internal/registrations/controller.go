@@ -33,6 +33,18 @@ func (c *Controller) Create(w http.ResponseWriter, r *http.Request) {
 	httpx.JSON(w, http.StatusCreated, reg)
 }
 
+// Discard handles DELETE /api/registrations/{id}: abandon an unpaid draft.
+func (c *Controller) Discard(w http.ResponseWriter, r *http.Request) {
+	id, _ := platauth.FromContext(r.Context())
+	regID := r.PathValue("id")
+	status, err := c.svc.Discard(r.Context(), id.AccountID, regID)
+	if err != nil {
+		httpx.Error(w, err)
+		return
+	}
+	httpx.JSON(w, http.StatusOK, map[string]string{"id": regID, "status": status})
+}
+
 // Quote handles POST /api/registrations/quote: the priced summary, persisted
 // nowhere.
 func (c *Controller) Quote(w http.ResponseWriter, r *http.Request) {

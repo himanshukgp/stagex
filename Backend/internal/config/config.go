@@ -55,6 +55,10 @@ type Config struct {
 	// mid-authorisation, so a slow gateway cannot cause a seat to be resold
 	// under a buyer who is already being charged.
 	PaymentGrace time.Duration
+	// RegistrationDraftTTL is how long an unpaid performer registration keeps
+	// its places and stays payable. A capture after it lapses is honoured only
+	// if the places can be claimed again; otherwise it is filed for refund.
+	RegistrationDraftTTL time.Duration
 	// CORSAllowOrigin is the single frontend origin allowed to call the API.
 	CORSAllowOrigin string
 	// LogLevel is one of: debug, info, warn, error.
@@ -80,6 +84,7 @@ func Load() Config {
 		FirebaseProjectID:     getenv("FIREBASE_PROJECT_ID", ""),
 		SeatHoldTTL:           getenvDuration("SEAT_HOLD_TTL", 15*time.Minute),
 		PaymentGrace:          getenvDuration("PAYMENT_GRACE", 5*time.Minute),
+		RegistrationDraftTTL:  getenvDuration("REGISTRATION_DRAFT_TTL", 15*time.Minute),
 		CORSAllowOrigin:       getenv("CORS_ALLOW_ORIGIN", "http://localhost:5173"),
 		LogLevel:              getenv("LOG_LEVEL", "info"),
 	}

@@ -17,7 +17,10 @@ type fakeRepo struct {
 	attempts   int
 	status     string
 	exceptions []string // payment IDs filed as exceptions
+	revivable  bool     // what Revive answers for an expired draft
 }
+
+func (f *fakeRepo) Revive(context.Context) (bool, error) { return f.revivable, nil }
 
 func (f *fakeRepo) WithRegistration(_ context.Context, regID, familyID string, fn func(*regInfo, ledger) error) error {
 	if f.reg == nil || regID != "reg" || familyID != "fam" {

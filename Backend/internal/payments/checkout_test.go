@@ -3,6 +3,7 @@ package payments
 import (
 	"context"
 	"errors"
+	"github.com/iig/stagex/backend/internal/platform/httpx"
 	"github.com/iig/stagex/backend/internal/platform/razorpay"
 	"net/http"
 	"net/http/httptest"
@@ -107,6 +108,33 @@ func TestFreeCheckoutChecksPersistedTotal(t *testing.T) {
 	for i := 0; i < 2; i++ {
 		if res, err := s.Verify(ctx, "fam", "reg", p); err != nil || res.Status != "paid" {
 			t.Fatalf("free checkout: %v %v", res, err)
+		}
+	}
+}
+
+// An expired draft opens no order, but a capture that lands anyway is honoured
+// when its place can be re-claimed and filed for refund when it cannot.
+func TestExpiredDraftOrderAndLateCapture(t *testing.T) {
+	ctx := context.Background()
+	p := razorpay.Proof{OrderID: "order_123", PaymentID: "pay_123"}
+	for _, revivable := range []bool{true, false} {
+		repo := &fakeRepo{reg: &regInfo{Total: 2, Status: "pending"}, revivable: revivable}
+		s := openService(repo)
+		s.gateway = &testGateway{captured: true}
+		if _, err := s.CreateOrder(ctx, "fam", "reg"); err != nil {
+			t.Fatal(err)
+		}
+		repo.reg.Expired = true
+		var apiErr *httpx.APIError
+		if _, err := s.CreateOrder(ctx, "fam", "reg"); !errors.As(err, &apiErr) || apiErr.Code != "draft_expired" {
+			t.Fatalf("expired draft handed out its order: %v", err)
+		}
+		found, err := s.SettleWebhook(ctx, p.OrderID, p.PaymentID)
+		if revivable && (!found || err != nil || repo.reg.Status != "paid" || len(repo.exceptions) != 0) {
+			t.Fatalf("revivable late capture: %v %v status=%s", found, err, repo.reg.Status)
+		}
+		if !revivable && (!found || err == nil || repo.reg.Status != "pending" || len(repo.exceptions) != 1) {
+			t.Fatalf("unrevivable late capture: %v %v status=%s exceptions=%v", found, err, repo.reg.Status, repo.exceptions)
 		}
 	}
 }

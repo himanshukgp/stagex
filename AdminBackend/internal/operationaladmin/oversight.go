@@ -35,7 +35,8 @@ type oversightService struct{ pool *pgxpool.Pool }
 
 func (s oversightService) listEvents(ctx context.Context) ([]EventRow, error) {
 	rows, err := s.pool.Query(ctx, `
-		SELECT e.id, e.name, e.city, e.status, e.fee, e.slots_filled, e.slots_total,
+		SELECT e.id, e.name, e.city, e.status, e.fee,
+		       (SELECT cap.slots_filled FROM v_event_capacity cap WHERE cap.event_id = e.id), e.slots_total,
 		       COALESCE(au.name,'—'),
 		       (SELECT COUNT(*) FROM registrations r WHERE r.event_id = e.id)
 		FROM events e
