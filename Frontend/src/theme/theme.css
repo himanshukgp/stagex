@@ -352,3 +352,50 @@ a {
   font-size: .78rem; color: var(--muted); margin-top: 8px; }
 .bknote b { color: var(--ink); }
 .bkgrid { display: grid; grid-template-columns: repeat(auto-fit, minmax(120px, 1fr)); gap: 10px; }
+
+/* ---- Site footer and legal pages ---- */
+.app-shell { min-height: 100vh; display: flex; flex-direction: column; }
+.app-shell main { flex: 1; }
+.site-foot { background: var(--navy); color: #fff; margin-top: 12px; }
+.site-foot .in {
+  max-width: 1100px;
+  margin: 0 auto;
+  padding: 22px 20px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px 28px;
+  flex-wrap: wrap;
+}
+.site-foot strong { font-family: Montserrat; font-size: .95rem; }
+.site-foot p { color: rgba(255,255,255,.72); font-size: .78rem; margin-top: 2px; }
+.site-foot nav { display: flex; flex-wrap: wrap; gap: 8px 18px; }
+.site-foot a { color: var(--gold); font-family: Poppins; font-weight: 600; font-size: .82rem; }
+.site-foot a:hover { text-decoration: underline; }
+
+.legal { max-width: 760px; }
+.legal h1 { color: var(--navy); font-size: 1.8rem; margin: 4px 0 6px; }
+.legal-kicker { color: var(--muted); font-size: .86rem; margin-bottom: 14px; }
+.legal-jump { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 22px; }
+.legal-jump a {
+  font-family: Poppins;
+  font-size: .76rem;
+  font-weight: 600;
+  color: var(--purple);
+  background: #fff;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  padding: 7px 12px;
+}
+.legal-jump a.on { background: var(--purple); color: #fff; border-color: var(--purple); }
+.legal section { margin-bottom: 22px; }
+.legal h2 { color: var(--navy); font-size: 1.05rem; margin-bottom: 8px; }
+.legal h3 { color: var(--purple); font-family: Poppins; font-size: .92rem; font-weight: 700; margin: 14px 0 6px; }
+.legal p { margin-bottom: 8px; font-size: .92rem; }
+.legal ul { margin: 4px 0 10px 1.2rem; }
+.legal li { margin: 3px 0; font-size: .92rem; }
+.legal a { color: var(--purple); font-weight: 600; }
+.legal a:hover { text-decoration: underline; }
+@media (max-width: 700px) {
+  .site-foot .in { align-items: flex-start; flex-direction: column; }
+}

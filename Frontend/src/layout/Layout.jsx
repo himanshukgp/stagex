@@ -1,6 +1,7 @@
-import { NavLink, useNavigate } from "react-router-dom";
+import { NavLink, Link, useNavigate } from "react-router-dom";
 import { useAuth } from "../context/AuthContext";
 import { initials } from "../components";
+import { legalLinks } from "../content/legal";
 
 // Layout — the sticky StageX top bar plus the routed page content. Tabs only
 // show when authenticated; the avatar toggles login/logout.
@@ -17,7 +18,7 @@ export default function Layout({ children }) {
   ];
 
   return (
-    <>
+    <div className="app-shell">
       <div
         role="status"
         style={{ background: "var(--navy)", color: "#fff", padding: "8px 16px", textAlign: "center", fontSize: ".8rem", fontWeight: 600 }}
@@ -67,9 +68,25 @@ export default function Layout({ children }) {
         </div>
       </header>
 
-      <main className="wrap" style={{ padding: "24px 20px 60px" }}>
+      <main className="wrap" style={{ padding: "24px 20px 48px" }}>
         {children}
       </main>
-    </>
+
+      <footer className="site-foot">
+        <div className="in">
+          <div>
+            <strong>IIG StageX</strong>
+            <p>An initiative of IIG Arts Academy</p>
+          </div>
+          <nav aria-label="Policies">
+            {legalLinks.map((item) => (
+              <Link key={item.to} to={item.to}>
+                {item.label}
+              </Link>
+            ))}
+          </nav>
+        </div>
+      </footer>
+    </div>
   );
 }
