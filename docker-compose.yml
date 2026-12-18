@@ -23,7 +23,8 @@ services:
       POSTGRES_PASSWORD: stagex
       POSTGRES_DB: stagex
     ports:
-      - "5432:5432"
+      # Host access only; APIs use db:5432 on the Compose network.
+      - "127.0.0.1:${POSTGRES_PORT:-5433}:5432"
     volumes:
       - stagex_pgdata:/var/lib/postgresql/data
     healthcheck:

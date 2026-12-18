@@ -127,7 +127,13 @@ that, starting again takes seconds.
 - Backend API: http://localhost:8080  (health: `/api/health`)
 - Admin console: http://localhost:5174
 - Admin API: http://localhost:8081  (health: `/admin/health`)
-- Postgres: localhost:5432 (user/pass/db all `stagex`)
+- Postgres: 127.0.0.1:5433 (user/pass/db all `stagex`)
+
+The database host port defaults to `5433` to avoid conflicts with a host Postgres
+on `5432`. To use another port, set `POSTGRES_PORT=5434` in a root `.env` file
+and run `docker compose up -d` again. Both APIs continue to use `db:5432` inside
+Docker. If upgrading from the old `5432` mapping, update host database clients
+to port `5433`; the existing database volume is preserved.
 
 Migrations and seed data run automatically on backend start, so the app has demo
 events (Nritya Mahotsav, Taal Tarang), event types, taxonomy and coupons
